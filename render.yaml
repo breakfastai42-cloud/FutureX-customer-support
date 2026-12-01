@@ -1,0 +1,61 @@
+services:
+  - type: web
+    name: futurex-ai-support-bot
+    runtime: python
+    region: oregon
+    plan: starter          # upgrade to Standard for persistent disk
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+
+    # Persistent disk — required so the Telegram session, SQLite DB, and
+    # ChromaDB knowledge base survive restarts and redeploys.
+    disk:
+      name: futurex-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
+
+    envVars:
+      # ── Set these in the Render dashboard (not here) ──────────────────────
+      - key: TELEGRAM_API_ID
+        sync: false
+      - key: TELEGRAM_API_HASH
+        sync: false
+      - key: TELEGRAM_PHONE
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+
+      # ── Sensible defaults (edit in Render dashboard if needed) ────────────
+      - key: LLM_PROVIDER
+        value: openai
+      - key: OPENAI_CHAT_MODEL
+        value: gpt-4o-mini
+      - key: OPENAI_EMBEDDING_MODEL
+        value: text-embedding-3-small
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_HOST
+        value: 0.0.0.0
+      - key: ADMIN_PORT
+        value: "8000"
+      - key: APPROVAL_REQUIRED
+        value: "false"
+      - key: DEBOUNCE_SECONDS
+        value: "4"
+      - key: HUMAN_TAKEOVER_COOLDOWN_MINUTES
+        value: "30"
+      - key: MIN_RETRIEVAL_SIMILARITY
+        value: "0.35"
+      - key: MAX_CONTEXT_CHUNKS
+        value: "6"
+      - key: DATABASE_PATH
+        value: data/customer_service.sqlite3
+      - key: CHROMA_PATH
+        value: data/chroma
+      - key: TELEGRAM_SESSION_PATH
+        value: data/telegram_session
+      # Optional: set to a group ID or @username to get alerts there too
+      # - key: TELEGRAM_ADMIN_CHAT_ID
+      #   value: ""

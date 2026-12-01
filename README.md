@@ -1,0 +1,82 @@
+# Telegram AI Customer Service
+
+An async starter system for customer support on a Telegram **user account** (Telethon), with a ChromaDB knowledge base, an SQLite audit trail, and a password-protected FastAPI admin dashboard.
+
+## Safety and operating mode
+
+- The system defaults to **approval-first** (`APPROVAL_REQUIRED=true`). Suggested answers are kept in the staff dashboard and are not sent to customers. An escalation's safe holding message is sent immediately, then AI replies are paused for that chat until staff resume it.
+- To enable automatic replies after evaluating the system, set `APPROVAL_REQUIRED=false`. Keep `ADMIN_HOST=127.0.0.1` unless access is restricted by a trusted network proxy/firewall.
+- Configure a strong `ADMIN_PASSWORD` before starting. The dashboard and its API use HTTP Basic authentication.
+- AI replies are only sent to a customer who has messaged the account. The assistant does not initiate conversations.
+- Staff messages sent manually from the connected Telegram account pause AI replies for the configured cooldown. An escalation pause remains until a staff member replies or resumes the chat.
+- The model is instructed to use verified knowledge only, must cite retrieved chunk IDs internally, and escalates when retrieval confidence or source support is inadequate. No LLM-based grounding check can guarantee truth; keep approval mode on until measured against your own support cases.
+- Historical chat data is sensitive. Get permission to process it, remove personal identifiers where practical, and secure local database/vector files and backups.
+
+## Requirements and setup
+
+Python 3.11+ is required. Install dependencies in a virtual environment:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Edit `.env`:
+
+1. Create Telegram API credentials at [my.telegram.org](https://my.telegram.org) and set `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and optionally `TELEGRAM_PHONE`.
+2. Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=google` with `GOOGLE_API_KEY`. Select models suitable for your supported languages.
+3. Set a unique `ADMIN_PASSWORD`. Optionally set `TELEGRAM_ADMIN_CHAT_ID` to a staff group/user to receive handoff and draft notifications.
+4. Review the debounce, cooldown, retrieval similarity, and upload-size settings.
+5. Customize the company name, opening greeting, voice, and localized holding messages in `config/persona.yaml`.
+
+Start the application from the project directory:
+
+```powershell
+python main.py
+```
+
+On the first run, Telethon may ask for your phone verification code and (if enabled) two-step verification password. The session file grants access to the Telegram account: keep it private and never commit or share it. The admin panel is at `http://127.0.0.1:8000/`.
+
+## Architecture
+
+- `telegram_client/userbot.py`: private-message handling, read acknowledgments, debouncing, draft/auto-reply flow, human takeover detection, and optional staff notifications.
+- `telegram_client/humanizer.py`: coalesces bursts of messages and sends a typing action before replies.
+- `core/llm_client.py`: async OpenAI and Google GenAI adapters for chat completion and multilingual embeddings.
+- `core/rag_engine.py`: persistent `company_knowledge` and `chat_style_examples` Chroma collections. Knowledge is chunked and embedded; style examples are never treated as factual evidence.
+- `core/anti_hallucination.py`: strict system prompt, retrieval similarity gate, citation validation, language selection, and localized escalation response.
+- `database/db.py`: SQLite conversation log, paused-chat state, escalations, and learning feedback.
+- `admin_panel/`: authenticated dashboard and API for knowledge editing/uploads, escalations, draft approvals, and AI resume controls.
+- `core/learning_pipeline.py`: approved-answer ingestion and JSONL export.
+
+SQLite and Chroma data are created under `data/` by default. Back them up together and restrict filesystem access.
+
+## Student analytics dashboard (Vercel + Neon)
+
+The optional analytics service is maintained separately so Vercel's Node runtime does not replace the Telegram bot's Python runtime. See the [analytics setup and deployment guide](vercel-analytics/README.md). To send processed questions to Neon, configure `ANALYTICS_INGEST_URL` and `ANALYTICS_INGEST_TOKEN` in the Python environment; the bot hashes Telegram student identifiers before ingestion.
+
+## Staff workflow
+
+1. Add trusted facts/FAQs or upload `.txt`, `.md`, and text-based `.pdf` files in the dashboard.
+2. Review drafts in approval-first mode; edit and approve the answer to send it to the customer. This pauses AI for the human cooldown. Optionally add the approved Q&A to verified knowledge.
+3. For an escalation, write and send the human reply in the dashboard. The answer is recorded as feedback; optionally add it to the knowledge base. AI stays paused for the configured human cooldown.
+4. Use **Resume AI** to clear a chat pause manually. Approved examples can be exported from the dashboard as JSONL.
+
+## Import historical chat examples
+
+CSV and JSON inputs must contain text columns/keys for customer questions and agent answers (default: `question` and `answer`):
+
+```powershell
+python -m scripts.import_historical_chats .\support_examples.csv
+python -m scripts.import_historical_chats .\support_examples.json --question-column customer --answer-column agent
+```
+
+Imported examples inform tone only, not company facts. Review and sanitize records before importing. A JSON file may be an array of objects or an object containing a `conversations` array.
+
+## Limitations
+
+- Language identification and multilingual quality depend on the selected model; localized fallback strings are configured in `config/persona.yaml`.
+- Similarity thresholds require calibration against representative support questions and an evaluation set.
+- The dashboard is intentionally a small single-admin interface, not a multi-user permissions or audit-management system. Do not expose it directly to the public internet.
+- PDF ingestion extracts selectable text only; scanned documents need OCR before upload.

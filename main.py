@@ -1,0 +1,137 @@
+"""
+FutureX Education AI Support Bot — entry point.
+Starts the Telethon userbot + FastAPI admin dashboard concurrently.
+"""
+import asyncio
+import logging
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+import yaml
+from telethon import TelegramClient
+
+from admin_panel.api import create_app
+from config.settings import get_settings
+from core.anti_hallucination import AntiHallucination
+from core.learning_pipeline import LearningPipeline
+from core.llm_client import LLMClient
+from core.rag_engine import RAGEngine
+from database.db import Database
+from telegram_client.userbot import UserBot
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+def load_persona(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as fh:
+        persona = yaml.safe_load(fh)
+    if not isinstance(persona, dict):
+        raise ValueError(f"Persona configuration must be a YAML object: {path}")
+    return persona
+
+
+async def run() -> None:
+    settings = get_settings()
+
+    # ── Validate required credentials ──────────────────────────────────────
+    if settings.telegram_api_id <= 0 or not settings.telegram_api_hash.get_secret_value():
+        raise RuntimeError(
+            "TELEGRAM_API_ID and TELEGRAM_API_HASH are required.\n"
+            "Get them from https://my.telegram.org → API development tools."
+        )
+
+    admin_password = settings.admin_password.get_secret_value()
+    if len(admin_password) < 8:
+        raise RuntimeError(
+            "ADMIN_PASSWORD must be at least 8 characters.\n"
+            "Set it in your .env file or Render environment variables."
+        )
+
+    provider_key = (
+        settings.openai_api_key.get_secret_value()
+        if settings.llm_provider == "openai"
+        else settings.google_api_key.get_secret_value()
+    )
+    if not provider_key:
+        raise RuntimeError(
+            f"LLM_PROVIDER is set to '{settings.llm_provider}' but the matching API key is empty.\n"
+            f"Set OPENAI_API_KEY or GOOGLE_API_KEY in your environment."
+        )
+
+    logger.info("Starting FutureX Education AI Support Bot...")
+    logger.info("LLM provider: %s | Approval mode: %s", settings.llm_provider, settings.approval_required)
+
+    # ── Initialise components ──────────────────────────────────────────────
+    database = Database(settings.database_path)
+    await database.initialize()
+
+    llm = LLMClient(settings)
+    rag = RAGEngine(settings.chroma_path, llm)
+    persona = load_persona(Path(__file__).parent / "config" / "persona.yaml")
+
+    responder = AntiHallucination(
+        llm,
+        rag,
+        persona,
+        settings.min_retrieval_similarity,
+        settings.max_context_chunks,
+    )
+    learning = LearningPipeline(database, rag)
+
+    # ── Telegram client ────────────────────────────────────────────────────
+    settings.telegram_session_path.parent.mkdir(parents=True, exist_ok=True)
+    client = TelegramClient(
+        str(settings.telegram_session_path),
+        settings.telegram_api_id,
+        settings.telegram_api_hash.get_secret_value(),
+    )
+
+    userbot = UserBot(client, settings, database, learning, responder, persona)
+
+    # ── Admin dashboard ────────────────────────────────────────────────────
+    app = create_app(settings, database, rag, learning, userbot)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=settings.admin_host,
+            port=settings.admin_port,
+            log_level="warning",   # reduce noise in production logs
+        )
+    )
+
+    logger.info("Admin dashboard will be at http://%s:%s/", settings.admin_host, settings.admin_port)
+
+    try:
+        await client.start(phone=settings.telegram_phone or None)
+        me = await client.get_me()
+        logger.info(
+            "✅ Connected as: %s %s (@%s)",
+            getattr(me, "first_name", ""),
+            getattr(me, "last_name", "") or "",
+            getattr(me, "username", "") or "no_username",
+        )
+        logger.info(
+            "✅ Unknown questions will be reported to Saved Messages (and %s if set)",
+            settings.telegram_admin_chat_id or "no extra target",
+        )
+        userbot.register_handlers()
+        logger.info("✅ FutureX AI Support Bot is running. Listening for messages...")
+        await asyncio.gather(client.run_until_disconnected(), server.serve())
+    finally:
+        server.should_exit = True
+        await userbot.close()
+        await client.disconnect()
+        await llm.close()
+        logger.info("Bot shut down cleanly.")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        logger.info("Shutdown requested by operator.")
