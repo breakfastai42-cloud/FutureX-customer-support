@@ -100,6 +100,7 @@ class UserBot:
             logger.error("Could not resolve Telegram input entity for chat %s", chat_id)
             return
         self._chat_entities[chat_id] = input_chat
+        logger.info("Received customer message event for chat %s", chat_id)
         await self.learning.log_message(chat_id, "incoming", text)
 
         # Mark as read immediately (looks natural)
@@ -182,6 +183,11 @@ class UserBot:
                 is_answered=True,
                 answer_summary=decision.answer,
             )
+            logger.info(
+                "AI replied to chat %s in language %s",
+                chat_id,
+                decision.language,
+            )
 
         except Exception:
             logger.exception("Unexpected error processing chat %s", chat_id)
@@ -198,6 +204,7 @@ class UserBot:
         self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
         await self.client.send_message(chat, text)
         await self.learning.log_message(chat_id, "outgoing", text)
+        logger.info("Telegram reply sent to chat %s", chat_id)
 
     async def send_staff_reply(self, chat_id: int, text: str) -> None:
         """Send a staff-approved reply from the admin dashboard."""

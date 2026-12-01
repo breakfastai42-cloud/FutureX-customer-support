@@ -97,10 +97,18 @@ class LLMClient:
             raise RuntimeError(f"No Google models are configured for {operation_name}")
 
         last_error: Exception | None = None
-        for model in models:
+        for model_index, model in enumerate(models):
             for slot, key in api_keys:
                 try:
-                    return await operation(self._get_google(slot, key), model)
+                    result = await operation(self._get_google(slot, key), model)
+                    if model_index > 0 or slot != api_keys[0][0]:
+                        logger.info(
+                            "Google %s succeeded with fallback model %s and key slot %s",
+                            operation_name,
+                            model,
+                            slot,
+                        )
+                    return result
                 except Exception as exc:
                     if not (
                         _is_quota_exhausted(exc)
