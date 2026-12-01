@@ -11,7 +11,7 @@ import asyncio
 import random
 from collections.abc import Awaitable, Callable
 
-from telethon import TelegramClient
+from telethon import TelegramClient, hints
 
 
 class MessageDebouncer:
@@ -68,7 +68,9 @@ class MessageDebouncer:
         self._messages.clear()
 
 
-async def simulate_typing(client: TelegramClient, chat_id: int, text: str) -> None:
+async def simulate_typing(
+    client: TelegramClient, chat_id: hints.EntityLike, text: str
+) -> None:
     """
     Show a realistic 'typing...' indicator before sending.
 

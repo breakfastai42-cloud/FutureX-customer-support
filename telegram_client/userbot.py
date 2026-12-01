@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, hints
 import httpx
 
 from config.settings import Settings
@@ -48,6 +48,7 @@ class UserBot:
         self.responder = responder
         self.persona = persona
         self.debouncer = MessageDebouncer(settings.debounce_seconds)
+        self._chat_entities: dict[int, hints.EntityLike] = {}
         self._managed_outgoing: dict[tuple[int, str], datetime] = {}
         self._analytics_http = (
             httpx.AsyncClient(timeout=5.0)
@@ -94,11 +95,16 @@ class UserBot:
             return  # Ignore media/stickers/files with no caption
 
         chat_id = event.chat_id
+        input_chat = await event.get_input_chat()
+        if input_chat is None:
+            logger.error("Could not resolve Telegram input entity for chat %s", chat_id)
+            return
+        self._chat_entities[chat_id] = input_chat
         await self.learning.log_message(chat_id, "incoming", text)
 
         # Mark as read immediately (looks natural)
         try:
-            await self.client.send_read_acknowledge(chat_id)
+            await self.client.send_read_acknowledge(input_chat)
         except Exception:
             pass
 
@@ -184,17 +190,19 @@ class UserBot:
 
     async def _send_ai(self, chat_id: int, text: str) -> None:
         """Send an AI-generated reply, simulating realistic human typing."""
-        await simulate_typing(self.client, chat_id, text)
+        chat = self._chat_entities.get(chat_id, chat_id)
+        await simulate_typing(self.client, chat, text)
         marker = (chat_id, text)
         self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
-        await self.client.send_message(chat_id, text)
+        await self.client.send_message(chat, text)
         await self.learning.log_message(chat_id, "outgoing", text)
 
     async def send_staff_reply(self, chat_id: int, text: str) -> None:
         """Send a staff-approved reply from the admin dashboard."""
+        chat = self._chat_entities.get(chat_id, chat_id)
         marker = (chat_id, text)
         self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
-        await self.client.send_message(chat_id, text)
+        await self.client.send_message(chat, text)
         await self.learning.log_message(chat_id, "outgoing", text)
         await self.learning.record_human_outgoing(
             chat_id,
@@ -280,7 +288,8 @@ class UserBot:
 
         # Get sender info if possible
         try:
-            entity = await self.client.get_entity(chat_id)
+            chat = self._chat_entities.get(chat_id, chat_id)
+            entity = await self.client.get_entity(chat)
             name = getattr(entity, "first_name", "") or ""
             last = getattr(entity, "last_name", "") or ""
             username = getattr(entity, "username", "") or ""
