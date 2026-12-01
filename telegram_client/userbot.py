@@ -142,7 +142,9 @@ class UserBot:
                     chat_id,
                     question,
                     reason="⚠️ AI service error — could not generate a response.",
-                    holding_message=self.responder.fallback("en"),
+                    holding_message=self.responder.fallback(
+                        self.responder.language_for(question)
+                    ),
                 )
                 return
 

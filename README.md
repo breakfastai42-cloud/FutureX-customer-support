@@ -8,6 +8,7 @@ An async starter system for customer support on a Telegram **user account** (Tel
 - To enable automatic replies after evaluating the system, set `APPROVAL_REQUIRED=false`. Keep `ADMIN_HOST=127.0.0.1` unless access is restricted by a trusted network proxy/firewall.
 - Configure a strong `ADMIN_PASSWORD` before starting. The dashboard and its API use HTTP Basic authentication.
 - AI replies are only sent to a customer who has messaged the account. The assistant does not initiate conversations.
+- Standalone greetings, thanks, and brief acknowledgements are answered by the configured LLM in the customer's language and writing style; company questions remain grounded in the verified knowledge base.
 - Staff messages sent manually from the connected Telegram account pause AI replies for the configured cooldown. An escalation pause remains until a staff member replies or resumes the chat.
 - The model is instructed to use verified knowledge only, must cite retrieved chunk IDs internally, and escalates when retrieval confidence or source support is inadequate. No LLM-based grounding check can guarantee truth; keep approval mode on until measured against your own support cases.
 - Historical chat data is sensitive. Get permission to process it, remove personal identifiers where practical, and secure local database/vector files and backups.
