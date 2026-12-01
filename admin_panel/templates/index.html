@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Customer Service Admin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-900">
+  <main class="mx-auto max-w-5xl space-y-8 p-6">
+    <header>
+      <h1 class="text-3xl font-bold">Customer Service</h1>
+      <p class="mt-1 text-slate-600">Manage verified knowledge, handoffs, and suggested replies.</p>
+    </header>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+      <h2 class="text-xl font-semibold">Add verified knowledge</h2>
+      <form id="knowledge-form" class="mt-4 grid gap-3">
+        <input id="knowledge-title" class="rounded border p-2" placeholder="Title" required maxlength="200">
+        <textarea id="knowledge-content" class="min-h-32 rounded border p-2" placeholder="Verified answer, policy, or update" required></textarea>
+        <button class="w-fit rounded bg-indigo-600 px-4 py-2 text-white">Save and index</button>
+      </form>
+      <form id="upload-form" class="mt-4 flex flex-wrap items-center gap-3">
+        <input id="knowledge-file" type="file" accept=".txt,.md,.pdf" required>
+        <button class="rounded border px-4 py-2">Upload document</button>
+      </form>
+      <p id="knowledge-status" class="mt-2 text-sm text-slate-600"></p>
+      <div id="knowledge-list" class="mt-4 divide-y"></div>
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-semibold">Needs human attention</h2>
+        <button class="rounded border px-3 py-1" onclick="loadData()">Refresh</button>
+      </div>
+      <div id="escalations" class="mt-4 space-y-4"></div>
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+      <h2 class="text-xl font-semibold">Paused AI chats</h2>
+      <div id="paused-chats" class="mt-4 space-y-3"></div>
+    </section>
+
+    <section class="rounded-xl bg-white p-5 shadow-sm">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-semibold">Drafts for approval</h2>
+        <a class="rounded border px-3 py-1" href="/api/feedback/export">Export approved JSONL</a>
+      </div>
+      <div id="feedback" class="mt-4 space-y-4"></div>
+    </section>
+    <p id="page-status" role="status" class="text-sm text-rose-700"></p>
+  </main>
+<script>
+const status = document.getElementById("page-status");
+let editingKnowledgeId = null;
+const esc = (value) => String(value).replace(/[&<>"']/g, (c) =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(url, options = {}) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || `Request failed (${response.status})`);
+  }
+  return response.status === 204 ? null : response.json();
+}
+async function loadData() {
+  status.textContent = "";
+  try {
+    const [knowledge, escalations, feedback, paused] = await Promise.all([
+      api("/api/knowledge"), api("/api/escalations"), api("/api/feedback"), api("/api/chats/paused")
+    ]);
+    document.getElementById("knowledge-list").innerHTML = knowledge.map(item => `
+      <article class="flex items-start justify-between gap-4 py-3" data-title="${esc(item.title)}" data-content="${esc(item.content)}">
+        <div><strong>${esc(item.title)}</strong><p class="text-sm text-slate-600">${esc(item.content.slice(0, 240))}</p></div>
+        <div class="flex shrink-0 gap-3"><button class="text-sm text-indigo-700" data-id="${esc(item.id)}" onclick="editKnowledge(this)">Edit</button>
+        <button class="text-sm text-rose-700" data-delete-id="${esc(item.id)}">Delete</button></div>
+      </article>`).join("") || '<p class="py-3 text-slate-500">No knowledge added yet.</p>';
+    document.querySelectorAll("[data-delete-id]").forEach(button => {
+      button.addEventListener("click", () => deleteKnowledge(button.dataset.deleteId));
+    });
+    document.getElementById("escalations").innerHTML = escalations.map(item => `
+      <article class="rounded border p-4">
+        <p class="text-xs text-slate-500">Escalation #${item.id} · chat ${item.chat_id}</p>
+        <p class="my-2 whitespace-pre-wrap">${esc(item.question)}</p>
+        <textarea id="escalation-${item.id}" class="min-h-20 w-full rounded border p-2" placeholder="Human answer"></textarea>
+        <label class="my-2 block text-sm"><input id="escalation-kb-${item.id}" type="checkbox"> Save this Q&amp;A to verified knowledge</label>
+        <div class="flex gap-2"><button class="rounded bg-emerald-700 px-3 py-1 text-white" onclick="replyEscalation(${item.id})">Reply and pause AI</button>
+        <button class="rounded border px-3 py-1" onclick="resumeChat(${item.chat_id})">Resume AI</button></div>
+      </article>`).join("") || '<p class="text-slate-500">No open escalations.</p>';
+    document.getElementById("paused-chats").innerHTML = paused.map(item => `
+      <article class="flex items-center justify-between rounded border p-3">
+        <p>Chat ${item.chat_id} · ${esc(item.reason)}${item.paused_until ? ` until ${esc(item.paused_until)}` : ""}</p>
+        <button class="rounded border px-3 py-1" onclick="resumeChat(${item.chat_id})">Resume AI</button>
+      </article>`).join("") || '<p class="text-slate-500">No chats are paused.</p>';
+    document.getElementById("feedback").innerHTML = feedback.map(item => `
+      <article class="rounded border p-4">
+        <p class="text-xs text-slate-500">Draft #${item.id} · chat ${item.chat_id}</p>
+        <p class="mt-2 text-sm font-medium">Customer</p><p class="whitespace-pre-wrap">${esc(item.question)}</p>
+        <p class="mt-2 text-sm font-medium">Suggested answer (edit before approval)</p>
+        <textarea id="feedback-${item.id}" class="min-h-20 w-full rounded border p-2">${esc(item.answer)}</textarea>
+        <label class="my-2 block text-sm"><input id="feedback-kb-${item.id}" type="checkbox"> Add approved answer to verified knowledge</label>
+        <button class="rounded bg-indigo-600 px-3 py-1 text-white" onclick="approveFeedback(${item.id})">Approve and send</button>
+      </article>`).join("") || '<p class="text-slate-500">No drafts awaiting approval.</p>';
+  } catch (error) { status.textContent = error.message; }
+}
+async function deleteKnowledge(id) {
+  if (!confirm("Delete this knowledge source?")) return;
+  try { await api(`/api/knowledge/${encodeURIComponent(id)}`, {method:"DELETE"}); await loadData(); }
+  catch (error) { status.textContent = error.message; }
+}
+function editKnowledge(button) {
+  const article = button.closest("article");
+  editingKnowledgeId = button.dataset.id;
+  document.getElementById("knowledge-title").value = article.dataset.title;
+  document.getElementById("knowledge-content").value = article.dataset.content;
+  document.querySelector("#knowledge-form button").textContent = "Update and re-index";
+  document.getElementById("knowledge-title").focus();
+}
+async function replyEscalation(id) {
+  try {
+    await api(`/api/escalations/${id}/reply`, {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({answer:document.getElementById(`escalation-${id}`).value,
+        add_to_knowledge:document.getElementById(`escalation-kb-${id}`).checked})});
+    await loadData();
+  } catch (error) { status.textContent = error.message; }
+}
+async function approveFeedback(id) {
+  try {
+    await api(`/api/feedback/${id}/approve`, {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({answer:document.getElementById(`feedback-${id}`).value,
+        add_to_knowledge:document.getElementById(`feedback-kb-${id}`).checked})});
+    await loadData();
+  } catch (error) { status.textContent = error.message; }
+}
+async function resumeChat(chatId) {
+  try { await api(`/api/chats/${chatId}/resume`, {method:"POST"}); await loadData(); }
+  catch (error) { status.textContent = error.message; }
+}
+document.getElementById("knowledge-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const message = document.getElementById("knowledge-status");
+  try {
+    const url = editingKnowledgeId ? `/api/knowledge/${encodeURIComponent(editingKnowledgeId)}` : "/api/knowledge";
+    await api(url, {method:editingKnowledgeId ? "PUT" : "POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({title:document.getElementById("knowledge-title").value,
+        content:document.getElementById("knowledge-content").value})});
+    event.target.reset(); editingKnowledgeId = null;
+    document.querySelector("#knowledge-form button").textContent = "Save and index";
+    message.textContent = "Knowledge saved and indexed."; await loadData();
+  } catch (error) { message.textContent = error.message; }
+});
+document.getElementById("upload-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = new FormData(); form.append("file", document.getElementById("knowledge-file").files[0]);
+  try { await api("/api/knowledge/upload", {method:"POST", body:form}); event.target.reset(); await loadData(); }
+  catch (error) { status.textContent = error.message; }
+});
+loadData();
+</script>
+</body>
+</html>

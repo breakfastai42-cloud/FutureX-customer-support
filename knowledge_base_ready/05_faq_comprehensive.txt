@@ -1,0 +1,139 @@
+# FutureX Education — Frequently Asked Questions (FAQ)
+
+## PRICING & PAYMENT
+
+Q: How much does FutureX cost?
+A: Pricing depends on your grade level and package:
+- Single course: 999 Birr
+- Single grade (Grade 9 or 10 only): 3,499 Birr
+- Grade 9 package (4 years): 7,999 Birr
+- Grade 10 package (3 years): 6,999 Birr
+- Grade 11 package (2 years): 5,999 Birr
+- Grade 12 package (1 year): 4,999 Birr
+Prices may increase periodically — register early to lock in the current price!
+
+Q: How do I pay?
+A: You can pay via:
+- CBE Bank: Account number 1000530747445 (FutureX Education Consultant)
+- CBE Mobile Banking: Dial *889#
+- CBE App
+- Tele-Birr
+- In person at any CBE branch
+After paying, send your payment screenshot + full name + phone number to 0911070663 on Telegram.
+
+Q: What is included in a grade package?
+A: Grade 9–11 packages include: all subjects, video lessons, practice quizzes, interactive games, progress tracking, Parent Dashboard, and 24/7 AI support.
+Grade 12 package includes: all subjects, video lessons, practice tests, previous-year exam questions, performance analysis, exam strategies, and 24/7 AI support.
+
+Q: Which plan should I choose for my grade?
+A: Choose the grade you are studying now:
+- Need just one subject → Single Course (999 Birr)
+- In Grade 9 or 10, want all subjects → Single Grade (3,499 Birr) or the full Grade 9/10 Package
+- Want multi-year access → Grade Package (Grade 9=7,999 / Grade 10=6,999 / Grade 11=5,999 / Grade 12=4,999)
+You can ask the bot for help comparing plans.
+
+Q: Will the price go up?
+A: Yes, prices may increase periodically. Register early to lock in the current price. Contact 0911070663 for the most up-to-date pricing.
+
+---
+
+## REGISTRATION & ACCOUNT
+
+Q: How do I register for FutureX?
+A: 1. Open the FutureX Education App and tap Register.
+2. Fill in your name and phone number and sign in.
+3. Choose a course or grade package and follow the payment instructions.
+4. After paying, send your receipt/screenshot + full name + phone number to 0911070663 on Telegram.
+5. Receive your confirmation and start learning!
+
+Q: How do I activate my account after payment?
+A: Send your payment screenshot, full name, and phone number to 0911070663 on Telegram. The team will verify and activate your account.
+
+Q: I changed my phone. How do I log in on the new device?
+A: You must first log in from your ORIGINAL device (the one you registered with), then you can add the new device. If you no longer have access to the original device, contact support at 0911070663.
+
+Q: Where do I find my Student ID?
+A: Your Student ID appears on your profile page in the app. If it's not showing, refresh/restart the app and check again. Use your Student ID when contacting support.
+
+Q: One account per phone number?
+A: Yes, initially each account is linked to one phone number. Contact support if you need to change your registered phone number.
+
+---
+
+## APP USAGE & FEATURES
+
+Q: Can I use FutureX without an internet connection?
+A: Yes! You can download videos and lessons when you have internet, then watch them offline later. Some features that require fresh content or account checks may still need internet, but most content can be downloaded for offline study.
+
+Q: How do I download videos for offline viewing?
+A: While connected to the internet, open the lesson in the app and use the download option (if available). Downloaded materials can then be opened without a connection.
+
+Q: What learning tools are available?
+A: Depending on your plan and grade:
+- Video lessons
+- Practice quizzes and tests
+- Interactive learning games (Grade 9–11 packages)
+- Progress tracking
+- Parent Dashboard (Grade 9–11 packages)
+- Previous-year exam questions (Grade 12)
+- Performance analysis and exam strategies (Grade 12)
+- 24/7 AI support
+
+Q: Is FutureX available on iPhone (iOS)?
+A: Yes! FutureX Education is available on both Android (Google Play Store) and iOS (App Store).
+
+Q: Does FutureX support Amharic language?
+A: Yes. The app and support system supports Amharic, English, and Afan Oromo. You can communicate with support in Amharic or English.
+
+---
+
+## TECHNICAL SUPPORT
+
+Q: Why is my video showing Error 150 / Playback Disabled?
+A: Turn off VPN if enabled, then switch from WiFi to mobile data. Some WiFi networks cause this error. Refresh the app. If still not working, call 0911070663.
+
+Q: Why does the app say "not registered with this device"?
+A: This happens when you change phones. Log in from your original device first, then add your new device.
+
+Q: How do I update the FutureX app?
+A: Go to Google Play Store (Android) or App Store (iOS) and search for FutureX Education. If an update is available, tap Update.
+
+Q: The exam/videos are not showing in my account. What do I do?
+A: First refresh/restart the app. Check for app updates in the app store. Log out and log back in. If still missing, contact @futurexhelp with your phone model, app version, and a screenshot.
+
+---
+
+## CONTACT & ESCALATION
+
+Q: When should I contact customer service instead of using the bot?
+A: Use the bot for general questions about courses, lessons, pricing, and registration steps. Contact @futurexhelp (Telegram) or 0911070663 for:
+- Payment receipt submission and verification
+- Course activation
+- Registration corrections
+- Account-specific problems (login help, phone number change)
+When contacting about a payment: include your full name, phone number, selected plan, and payment receipt/screenshot. NEVER send your password or verification code.
+
+Q: Can I ask the FutureX bot questions in Amharic?
+A: Yes! The bot fully supports Amharic (both Ge'ez script and Latin transliteration), English, and Afan Oromo. You can also mix languages.
+
+Q: What is the support phone number?
+A: 0911070663 — available on Telegram and by phone call.
+
+Q: What is the Telegram support handle?
+A: @futurexhelp for payment/account help. @FutureX_Support_bot for general questions.
+
+---
+
+## Amharic FAQ Summary (አማርኛ ጥያቄና መልስ)
+
+ጥ: ዋጋው ምን ያህል ነው?
+መ: አንድ ኮርስ 999 ብር፣ ሙሉ ፓኬጅ ለ9ኛ ክፍል 7,999 ብር፣ 10ኛ 6,999 ብር፣ 11ኛ 5,999 ብር፣ 12ኛ 4,999 ብር።
+
+ጥ: ክፍያ እንዴት ልክፈል?
+መ: CBE ሂሳብ ቁጥር 1000530747445 ወይም *889# ደወሉ። ከከፈሉ በኋላ Screenshot-ን + ሙሉ ስምዎን + ስልክ ቁጥርዎን ወደ 0911070663 Telegram ይላኩ።
+
+ጥ: ኢንተርኔት ሳይኖር መጠቀም ይቻላል?
+መ: አዎ! ቪዲዮዎችን አውርደው ኋላ ያለ ኢንተርኔት ማየት ይችላሉ።
+
+ጥ: Error 150 እንዴት ያስተካክላሉ?
+መ: VPN ያጥፉ → WiFi ቢሆን ወደ ሞባይል ዳታ ይቀይሩ → App-ን refresh ያድርጉ።

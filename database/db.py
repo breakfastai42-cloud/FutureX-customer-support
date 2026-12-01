@@ -1,0 +1,330 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    async def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        async with aiosqlite.connect(self.path) as db:
+            await db.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    direction TEXT NOT NULL CHECK(direction IN ('incoming', 'outgoing')),
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_conversations_chat_time
+                    ON conversations(chat_id, created_at);
+                CREATE TABLE IF NOT EXISTS paused_chats (
+                    chat_id INTEGER PRIMARY KEY,
+                    reason TEXT NOT NULL,
+                    paused_until TEXT,
+                    escalation_id INTEGER,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS escalations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    question TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT,
+                    human_reply TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_escalations_status_time
+                    ON escalations(status, created_at);
+                CREATE TABLE IF NOT EXISTS feedback_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    question TEXT NOT NULL,
+                    answer TEXT NOT NULL,
+                    approved INTEGER NOT NULL DEFAULT 0,
+                    added_to_knowledge INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            await db.commit()
+
+    async def log_message(self, chat_id: int, direction: str, message: str) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "INSERT INTO conversations(chat_id, direction, message, created_at) VALUES (?, ?, ?, ?)",
+                (chat_id, direction, message, utc_now().isoformat()),
+            )
+            await db.commit()
+
+    async def has_outgoing_message(self, chat_id: int) -> bool:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT 1 FROM conversations WHERE chat_id=? AND direction='outgoing' LIMIT 1",
+                (chat_id,),
+            )
+            return await cursor.fetchone() is not None
+
+    async def is_paused(self, chat_id: int) -> bool:
+        now = utc_now().isoformat()
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT reason, paused_until FROM paused_chats WHERE chat_id = ?",
+                (chat_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return False
+            reason, paused_until = row
+            if reason == "human_takeover" and paused_until and paused_until <= now:
+                await db.execute("DELETE FROM paused_chats WHERE chat_id = ?", (chat_id,))
+                await db.commit()
+                return False
+            return True
+
+    async def pause_chat(
+        self,
+        chat_id: int,
+        reason: str,
+        paused_until: datetime | None = None,
+        escalation_id: int | None = None,
+    ) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                """
+                INSERT INTO paused_chats(chat_id, reason, paused_until, escalation_id, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    reason=excluded.reason,
+                    paused_until=excluded.paused_until,
+                    escalation_id=excluded.escalation_id,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    chat_id,
+                    reason,
+                    paused_until.isoformat() if paused_until else None,
+                    escalation_id,
+                    utc_now().isoformat(),
+                ),
+            )
+            await db.commit()
+
+    async def create_escalation(self, chat_id: int, question: str) -> int:
+        now = utc_now().isoformat()
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "INSERT INTO escalations(chat_id, question, created_at) VALUES (?, ?, ?)",
+                (chat_id, question, now),
+            )
+            escalation_id = int(cursor.lastrowid)
+            await db.execute(
+                """
+                INSERT INTO paused_chats(chat_id, reason, paused_until, escalation_id, updated_at)
+                VALUES (?, 'escalation', NULL, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    reason='escalation', paused_until=NULL,
+                    escalation_id=excluded.escalation_id, updated_at=excluded.updated_at
+                """,
+                (chat_id, escalation_id, now),
+            )
+            await db.commit()
+            return escalation_id
+
+    async def list_escalations(self) -> list[dict[str, Any]]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT id, chat_id, question, status, created_at, resolved_at, human_reply
+                FROM escalations WHERE status='open' ORDER BY created_at DESC
+                """
+            )
+            return [dict(row) for row in await cursor.fetchall()]
+
+    async def list_paused_chats(self) -> list[dict[str, Any]]:
+        now = utc_now().isoformat()
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute(
+                "DELETE FROM paused_chats WHERE reason='human_takeover' AND paused_until<=?",
+                (now,),
+            )
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT chat_id, reason, paused_until, escalation_id
+                FROM paused_chats ORDER BY updated_at DESC
+                """
+            )
+            rows = [dict(row) for row in await cursor.fetchall()]
+            await db.commit()
+            return rows
+
+    async def list_feedback(self) -> list[dict[str, Any]]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT id, chat_id, question, answer, approved, added_to_knowledge, created_at
+                FROM feedback_logs WHERE approved=0 ORDER BY created_at DESC
+                """
+            )
+            return [dict(row) for row in await cursor.fetchall()]
+
+    async def add_feedback(self, chat_id: int, question: str, answer: str) -> int:
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO feedback_logs(chat_id, question, answer, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (chat_id, question, answer, utc_now().isoformat()),
+            )
+            await db.commit()
+            return int(cursor.lastrowid)
+
+    async def get_feedback(self, feedback_id: int) -> dict[str, Any]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, chat_id, question, answer FROM feedback_logs WHERE id=?",
+                (feedback_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise LookupError(f"Feedback item {feedback_id} does not exist")
+            return dict(row)
+
+    async def approve_feedback(self, feedback_id: int, answer: str, add_to_knowledge: bool) -> dict[str, Any]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, chat_id, question FROM feedback_logs WHERE id=?",
+                (feedback_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise LookupError(f"Feedback item {feedback_id} does not exist")
+            await db.execute(
+                """
+                UPDATE feedback_logs SET answer=?, approved=1, added_to_knowledge=?
+                WHERE id=?
+                """,
+                (answer, int(add_to_knowledge), feedback_id),
+            )
+            await db.commit()
+            return dict(row)
+
+    async def record_human_reply(self, escalation_id: int, answer: str) -> dict[str, Any]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, chat_id, question FROM escalations WHERE id=? AND status='open'",
+                (escalation_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise LookupError(f"Open escalation {escalation_id} does not exist")
+            await db.execute(
+                """
+                UPDATE escalations SET status='handled', resolved_at=?, human_reply=? WHERE id=?
+                """,
+                (utc_now().isoformat(), answer, escalation_id),
+            )
+            feedback_cursor = await db.execute(
+                """
+                INSERT INTO feedback_logs(chat_id, question, answer, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (row["chat_id"], row["question"], answer, utc_now().isoformat()),
+            )
+            await db.commit()
+            result = dict(row)
+            result["feedback_id"] = int(feedback_cursor.lastrowid)
+            return result
+
+    async def get_open_escalation(self, escalation_id: int) -> dict[str, Any]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, chat_id, question FROM escalations WHERE id=? AND status='open'",
+                (escalation_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise LookupError(f"Open escalation {escalation_id} does not exist")
+            return dict(row)
+
+    async def record_human_outgoing(
+        self,
+        chat_id: int,
+        answer: str,
+        cooldown_minutes: int,
+    ) -> dict[str, str] | None:
+        now = utc_now()
+        until = now + timedelta(minutes=cooldown_minutes)
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, question FROM escalations WHERE chat_id=? AND status='open' ORDER BY id DESC LIMIT 1",
+                (chat_id,),
+            )
+            escalation = await cursor.fetchone()
+            if escalation is not None:
+                await db.execute(
+                    "UPDATE escalations SET status='handled', resolved_at=?, human_reply=? WHERE id=?",
+                    (now.isoformat(), answer, escalation["id"]),
+                )
+                await db.execute(
+                    """
+                    INSERT INTO feedback_logs(chat_id, question, answer, approved, created_at)
+                    VALUES (?, ?, ?, 1, ?)
+                    """,
+                    (chat_id, escalation["question"], answer, now.isoformat()),
+                )
+            await db.execute(
+                """
+                INSERT INTO paused_chats(chat_id, reason, paused_until, updated_at)
+                VALUES (?, 'human_takeover', ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    reason='human_takeover', paused_until=excluded.paused_until,
+                    escalation_id=NULL, updated_at=excluded.updated_at
+                """,
+                (chat_id, until.isoformat(), now.isoformat()),
+            )
+            await db.commit()
+            return {"question": str(escalation["question"])} if escalation is not None else None
+
+    async def resume_chat(self, chat_id: int) -> None:
+        async with aiosqlite.connect(self.path) as db:
+            await db.execute("DELETE FROM paused_chats WHERE chat_id=?", (chat_id,))
+            await db.execute(
+                """
+                UPDATE escalations SET status='reviewed', resolved_at=?
+                WHERE chat_id=? AND status='open'
+                """,
+                (utc_now().isoformat(), chat_id),
+            )
+            await db.commit()
+
+    async def list_approved_feedback(self) -> list[dict[str, Any]]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT id, chat_id, question, answer, created_at
+                FROM feedback_logs WHERE approved=1 ORDER BY id
+                """
+            )
+            return [dict(row) for row in await cursor.fetchall()]
+

@@ -1,0 +1,85 @@
+# FutureX Education — App Features & Course Content
+
+## App Platforms
+
+FutureX Education is available on:
+- Android — Google Play Store
+- iOS — Apple App Store
+
+## Who the App is For
+
+- Ethiopian students in Grade 7 to Grade 12
+- University entrance exam preparation candidates
+- Parents (via Parent Dashboard, included in Grade 9–11 packages)
+
+## Core Learning Features
+
+### Video Lessons
+- Professional video lessons covering school subjects
+- Downloadable for offline viewing
+- Covers all subjects per grade level
+
+### Practice Quizzes and Tests
+- Practice questions after each lesson
+- Topic-based quizzes to test understanding
+- Full practice tests (especially for Grade 12)
+- Previous-year exam questions (Grade 12 package)
+
+### Interactive Learning Games
+- Available in Grade 9, 10, and 11 packages
+- Makes studying more engaging
+- Reinforces lesson content through gameplay
+
+### Progress Tracking
+- Track learning progress per subject and overall
+- See completed lessons and quiz scores
+- Understand strengths and weak areas
+
+### Parent Dashboard
+- Included in Grade 9, 10, and 11 packages
+- Parents can monitor student progress
+- Track study habits and performance
+
+### Offline Study
+- Download lessons and videos while connected to internet
+- Study anywhere without an internet connection
+- Downloaded content works fully offline
+- Some features (account verification, fresh content updates) may still need internet
+
+### 24/7 AI Support
+- Included in all grade packages
+- Ask questions about courses, content, or the app anytime
+- Available through the FutureX Support Bot
+
+## Content by Grade Package
+
+| Package | Access Period | Key Content |
+|---------|--------------|-------------|
+| Single Course | Unlimited (for 1 course) | 1 course: videos, quizzes, tracking |
+| Single Grade (9 or 10) | 1 year | All subjects for 1 grade: videos, quizzes |
+| Grade 9 Package | 4 years | All subjects, games, parent dashboard |
+| Grade 10 Package | 3 years | All subjects, games, parent dashboard |
+| Grade 11 Package | 2 years | All subjects, games, parent dashboard |
+| Grade 12 Package | 1 year | All subjects + past exams + exam strategy |
+
+## Study Tips for Students
+
+1. Download lessons for offline studying — especially useful during exams when internet may be slow
+2. Use practice quizzes after each video to reinforce what you learned
+3. Use progress tracking to identify weak subjects
+4. For Grade 12: Focus on previous-year exam questions and use the exam strategies section
+5. Set a regular study schedule using the app
+
+## Languages Supported in the App
+
+- Amharic (አማርኛ)
+- English
+- Afan Oromo
+
+Students can switch languages in settings or via the /start command on the support bot.
+
+## App Statistics (as of latest data)
+
+- 200,000+ downloads
+- Students from Grade 7 to Grade 12
+- Available in multiple Ethiopian languages

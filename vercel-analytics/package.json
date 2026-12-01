@@ -1,0 +1,29 @@
+{
+  "name": "futurex-student-analytics",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "dev": "vercel dev",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "db:setup": "tsx scripts/setup-db.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "smoke:api": "tsx scripts/smoke-api.ts"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.2",
+    "@vercel/node": "^5.3.6",
+    "dotenv": "^16.5.0",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "tsx": "^4.20.6",
+    "typescript": "^5.8.3",
+    "vercel": "^48.1.0"
+  }
+}

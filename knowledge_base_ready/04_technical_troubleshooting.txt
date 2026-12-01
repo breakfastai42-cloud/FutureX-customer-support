@@ -1,0 +1,100 @@
+# FutureX Education — Technical Troubleshooting Guide
+
+## Error 150 / Video Playback Disabled
+
+Cause: Usually VPN or WiFi network issue
+
+Steps to fix:
+1. Turn off VPN if it is enabled
+2. Switch from WiFi to mobile data (some WiFi networks cause this error)
+3. Close and reopen the FutureX app (refresh)
+4. Try opening the video again
+
+If still not working: Call/Telegram 0911070663
+
+Amharic: Error 150 ለማስተካከል — VPN ካበሩ ያጥፉ → WiFi ቢሆን ወደ ሞባይል ዳታ ቀይሩ → App-ን refresh ያድርጉ
+
+---
+
+## Login Issues — "Not Registered With This Device"
+
+Cause: This happens when a student changes phones
+
+Steps to fix:
+1. Go back to your ORIGINAL device (the phone you first registered with)
+2. Log in from the original device
+3. After logging in on the original device, you can then add your new device
+
+Contact support if original device is not available: 0911070663
+
+---
+
+## Download Problems / Videos Not Downloading
+
+Steps to fix:
+1. Turn off VPN
+2. Switch to mobile data instead of WiFi
+3. Make sure you have enough storage space on your phone
+4. Try downloading again
+
+---
+
+## Missing Content — Exams or Videos Not Showing
+
+Steps to fix:
+1. Refresh/restart the app first
+2. Check for app updates in Play Store (Android) or App Store (iOS) — update if available
+3. Log out and log back in
+4. Try opening the content again
+
+---
+
+## App Won't Open / App Crashes
+
+Steps to fix:
+1. Close the app completely and reopen it
+2. Restart your phone
+3. Check for FutureX app updates and install them
+4. If still crashing, uninstall and reinstall the app
+
+---
+
+## Cannot Sign In / Forgotten Password
+
+Steps to fix:
+1. Make sure you're using the same phone number you registered with
+2. Close the app and reopen it
+3. Try the "Forgot Password" or recovery option in the app
+4. If you cannot recover access, contact 0911070663 or @futurexhelp
+
+---
+
+## Downloaded Lesson Won't Play Offline
+
+Steps to fix:
+1. Connect to the internet
+2. Open the lesson while online
+3. Try downloading it again
+4. Some features that need fresh content or account checks may still require internet
+
+---
+
+## When Contacting Support for Technical Issues
+
+Please include:
+- Your phone model (e.g. Samsung Galaxy A32)
+- FutureX app version number
+- A short description of the problem
+- A screenshot if possible
+
+Contact: @futurexhelp on Telegram or call 0911070663
+Do NOT send your password or verification code to anyone.
+
+---
+
+## Common Amharic Technical Help Phrases
+
+- "ቪዲዮው አይሰራም" (Video is not working) → Check VPN, switch to mobile data
+- "Login ሳይሠራ" (Login not working) → Check if using original phone/number
+- "App ይከፈታ" (App won't open) → Restart app/phone, check for updates
+- "ይወርዳ" (Won't download) → Turn off VPN, check storage space

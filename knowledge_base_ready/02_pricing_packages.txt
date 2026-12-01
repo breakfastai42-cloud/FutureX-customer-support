@@ -1,0 +1,56 @@
+# FutureX Education — Pricing & Packages
+
+## Current Pricing Structure
+
+### Single Course
+- Price: 999 Birr
+- Access: 1 selected course
+- Includes: Video lessons, Practice quizzes, Progress tracking
+
+### Single Grade (Grade 9 or Grade 10 ONLY)
+- Price: 3,499 Birr
+- Access: All subjects for Grade 9 OR Grade 10
+- Includes: Video lessons, Practice quizzes, Progress tracking
+
+### Grade Level Packages
+
+#### Grade 9 Package — 7,999 Birr
+- Access period: 4 years
+- Includes: All subjects, Video lessons, Practice quizzes, Interactive games, Progress tracking, Parent Dashboard, 24/7 AI support
+
+#### Grade 10 Package — 6,999 Birr
+- Access period: 3 years
+- Includes: All subjects, Video lessons, Practice quizzes, Interactive games, Progress tracking, Parent Dashboard, 24/7 AI support
+
+#### Grade 11 Package — 5,999 Birr
+- Access period: 2 years
+- Includes: All subjects, Video lessons, Practice quizzes, Interactive games, Progress tracking, Parent Dashboard, 24/7 AI support
+
+#### Grade 12 Package — 4,999 Birr
+- Access period: 1 year
+- Includes: All subjects, Video lessons, Practice tests, Past/previous year exam questions, Performance analysis, Exam strategies, 24/7 AI support
+
+## Important Pricing Notes
+
+- Prices may increase periodically — register early to lock in the current price!
+- For the most up-to-date pricing, contact: 0911070663
+- Always encourage students to register early to avoid price increases
+
+## Which Package Should a Student Choose?
+
+- If a student only needs one subject → Single Course (999 Birr)
+- If a student is in Grade 9 or 10 and wants all subjects for one year → Single Grade (3,499 Birr)
+- If a student wants long-term access → Grade Package for their current grade (7,999 / 6,999 / 5,999 / 4,999 Birr)
+- Students can ask the bot for help comparing plans
+
+## Amharic Pricing Reference
+
+ዋጋ:
+- አንድ ኮርስ: 999 ብር
+- አንድ ክፍል (9ኛ ወይም 10ኛ): 3,499 ብር
+- 9ኛ ክፍል (4 ዓመት): 7,999 ብር
+- 10ኛ ክፍል (3 ዓመት): 6,999 ብር
+- 11ኛ ክፍል (2 ዓመት): 5,999 ብር
+- 12ኛ ክፍል (1 ዓመት): 4,999 ብር
+
+ዋጋዎች ሊቀየሩ ይችላሉ — ቀደም ብሎ ለመመዝገብ ይሞክሩ!

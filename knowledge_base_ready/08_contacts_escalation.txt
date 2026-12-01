@@ -1,0 +1,87 @@
+# FutureX Education — Contact Information & Escalation Guide
+
+## Primary Support Contacts
+
+### Phone & Telegram Support
+- Number: 0911070663
+- Available via phone call and Telegram message
+- Use for: Payment confirmation, complex issues, urgent help
+
+### Telegram Support Handles
+- @futurexhelp — Customer service (payment, activation, account issues)
+- @FutureX_Support_bot — AI support bot (general questions, courses, features)
+
+### Official Channel
+- @futuureXapp (note: double 'u') — Official FutureX announcements
+
+## When to Use the Bot vs. Human Support
+
+### Use the Bot (@FutureX_Support_bot) for:
+- General questions about FutureX courses
+- Pricing and package comparisons
+- Registration process steps (general guidance)
+- Technical troubleshooting steps
+- App features and usage
+- Study tips
+- FAQs
+
+### Contact Human Support (@futurexhelp or 0911070663) for:
+- Submitting payment receipts/screenshots for activation
+- Payment verification and confirmation
+- Course activation after payment
+- Registration corrections
+- Login or account access recovery
+- Phone number change requests
+- Account-specific problems
+- Urgent technical issues that troubleshooting steps didn't fix
+
+## What to Include When Contacting Support
+
+For payment/activation:
+- Screenshot or photo of your payment receipt
+- Full name (as registered)
+- Phone number (registered phone)
+- Plan/package you paid for
+
+For technical issues:
+- Phone model (e.g. Samsung Galaxy A32)
+- FutureX app version
+- Description of the problem
+- Screenshot if possible
+
+NEVER send:
+- Your password
+- One-time verification codes (OTP)
+
+## Crisis / App Down Situations
+
+If you hear that the FutureX app is down or not working, the technical team is working on it. Contact 0911070663 for status updates. The app will be restored as soon as possible.
+
+FutureX app status update message (Amharic):
+"🚨 የ FutureX መተግበሪያ ሁኔታ: የቴክኒክ ቡድናችን አፕሊኬሽኑን በማሻሻል ላይ ነው። በቅርቡ ሙሉ በሙሉ ይሰራል። ለድጋፍ: 0911070663"
+
+## Escalation Phrases
+
+When you cannot answer a question with confidence:
+- English: "I want to make sure you get the most accurate information. Let me suggest you contact our support team directly at 0911070663 on Telegram."
+- Amharic: "ትክክለኛ መልስ ለመስጠት ጥያቄዎን ለቡድናችን ማስተላለፍ አስፈላጊ ነው። 0911070663 ያነጋግሩ።"
+
+## Telegram Bot Commands Reference
+
+/start — Language selection and main menu
+/help — Bot usage instructions  
+/faq — Browse frequently asked questions
+
+## Community Group Rules (for moderation knowledge)
+
+The FutureX community group has these rules for users:
+- No sharing PDF files
+- No posting external links (non-admins)
+- No "inbox me" or "DM me" solicitations
+- No promoting other Telegram channels or groups
+- Violations result in warnings; 3 warnings = 12-hour mute
+
+Whitelisted in the group:
+- @FutureX_Support_bot (official bot)
+- @futuureXapp (official channel)
+- Admin messages (always allowed)

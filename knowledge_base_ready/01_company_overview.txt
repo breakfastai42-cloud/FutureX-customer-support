@@ -1,0 +1,44 @@
+# FutureX Education — Company Overview
+
+## What is FutureX?
+
+FutureX is Ethiopia's leading educational mobile application with over 200,000+ downloads. The app provides comprehensive learning materials, video courses, practice exams, and study resources for Ethiopian students from Grade 7 to Grade 12, including university entrance exam preparation.
+
+The app is available on both Android and iOS platforms and supports offline learning through downloadable content.
+
+## Mission
+
+FutureX's mission is to provide accessible, quality education for Ethiopian students. Every customer support interaction should reinforce trust, clarity, and support.
+
+## Supported Languages
+
+The FutureX platform and support bot supports:
+- Amharic (አማርኛ) — written in Ge'ez/Fidel script AND Latin transliteration (e.g. "selam", "ende min aderigiwalew?")
+- English
+- Afan Oromo (Afanoromo)
+- Code-switching between English and Amharic is very common with Ethiopian students — handle it naturally
+
+## Target Audience
+
+Ethiopian students, ages 12–19, in Grades 7–12. Parents also use the platform (via Parent Dashboard). University entrance exam candidates.
+
+## Key App Features
+
+- Video lessons with downloadable content for offline viewing
+- Practice exams and assessments
+- Study schedules and learning paths
+- Interactive games (for certain packages)
+- Progress tracking
+- Parent Dashboard (Grade 9–11 packages)
+- 24/7 AI support
+- Available on Android and iOS
+
+## Official Support Contact
+
+- Phone / Telegram: 0911070663
+- Telegram Support Bot: @FutureX_Support_bot
+- Telegram Customer Service: @futurexhelp
+
+## Official Channel
+
+- @futuureXapp (note the double 'u')

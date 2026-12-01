@@ -1,0 +1,10 @@
+.env
+.env.local
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+data/
+*.session
+*.session-journal

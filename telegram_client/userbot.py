@@ -1,0 +1,383 @@
+"""
+UserBot — FutureX Education AI Customer Support
+Telethon userbot that acts as a real person responding to incoming DMs.
+
+Behavior:
+ - Answers every private message using the RAG knowledge base + LLM
+ - If the AI is CONFIDENT → reply naturally (simulating a real person typing)
+ - If the AI does NOT KNOW → silently ignore the customer (no reply sent)
+   but immediately report to admin via Saved Messages with full details
+ - If the human (account owner) sends a manual reply → AI pauses for that
+   chat for the configured cooldown
+ - Approval mode (optional): staff must approve drafts before they are sent
+"""
+import logging
+import random
+import hashlib
+import hmac
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from telethon import TelegramClient, events
+import httpx
+
+from config.settings import Settings
+from core.anti_hallucination import AntiHallucination
+from core.learning_pipeline import LearningPipeline
+from database.db import Database
+from telegram_client.humanizer import MessageDebouncer, simulate_typing
+
+logger = logging.getLogger(__name__)
+
+
+class UserBot:
+    def __init__(
+        self,
+        client: TelegramClient,
+        settings: Settings,
+        database: Database,
+        learning: LearningPipeline,
+        responder: AntiHallucination,
+        persona: dict[str, Any],
+    ) -> None:
+        self.client = client
+        self.settings = settings
+        self.database = database
+        self.learning = learning
+        self.responder = responder
+        self.persona = persona
+        self.debouncer = MessageDebouncer(settings.debounce_seconds)
+        self._managed_outgoing: dict[tuple[int, str], datetime] = {}
+        self._analytics_http = (
+            httpx.AsyncClient(timeout=5.0)
+            if settings.analytics_ingest_url and settings.analytics_ingest_token.get_secret_value()
+            else None
+        )
+        # Cache own user ID so we can send to Saved Messages
+        self._own_id: int | None = None
+
+    # ─────────────────────────────────────────────────────────────
+    # Startup
+    # ─────────────────────────────────────────────────────────────
+
+    def register_handlers(self) -> None:
+        self.client.add_event_handler(
+            self.on_incoming, events.NewMessage(incoming=True)
+        )
+        self.client.add_event_handler(
+            self.on_outgoing, events.NewMessage(outgoing=True)
+        )
+
+    async def _get_own_id(self) -> int:
+        """Cache and return the Telegram user ID of the connected account."""
+        if self._own_id is None:
+            me = await self.client.get_me()
+            self._own_id = me.id  # type: ignore[union-attr]
+        return self._own_id  # type: ignore[return-value]
+
+    # ─────────────────────────────────────────────────────────────
+    # Incoming messages
+    # ─────────────────────────────────────────────────────────────
+
+    async def on_incoming(self, event: events.NewMessage.Event) -> None:
+        """Handle every private message received by the account."""
+        if not event.is_private or event.chat_id is None:
+            return
+        # Ignore messages coming from ourselves (Saved Messages echo)
+        own_id = await self._get_own_id()
+        if event.chat_id == own_id:
+            return
+
+        text = (event.raw_text or "").strip()
+        if not text:
+            return  # Ignore media/stickers/files with no caption
+
+        chat_id = event.chat_id
+        await self.learning.log_message(chat_id, "incoming", text)
+
+        # Mark as read immediately (looks natural)
+        try:
+            await self.client.send_read_acknowledge(chat_id)
+        except Exception:
+            pass
+
+        if await self.database.is_paused(chat_id):
+            logger.info("Chat %s is paused (human takeover active), skipping AI", chat_id)
+            return
+
+        # Debounce: wait for the user to finish typing multiple messages
+        await self.debouncer.add(chat_id, text, self.process_message)
+
+    # ─────────────────────────────────────────────────────────────
+    # Core processing
+    # ─────────────────────────────────────────────────────────────
+
+    async def process_message(self, chat_id: int, question: str) -> None:
+        """
+        Decide what to do with the batched customer message.
+
+        If CONFIDENT  → reply naturally
+        If UNKNOWN    → stay silent, report to admin Saved Messages
+        If ERROR      → stay silent, report to admin Saved Messages
+        """
+        if await self.database.is_paused(chat_id):
+            return
+
+        try:
+            opening = not await self.database.has_outgoing_message(chat_id)
+
+            try:
+                decision = await self.responder.answer(question, opening=opening)
+            except Exception:
+                logger.exception("LLM/RAG service failed for chat %s", chat_id)
+                await self._track_question(chat_id, question, is_answered=False, is_flagged=True)
+                await self._report_unknown(
+                    chat_id,
+                    question,
+                    reason="⚠️ AI service error — could not generate a response.",
+                )
+                return
+
+            if decision.escalate:
+                # AI does NOT know the answer → silent ignore + report admin
+                await self._track_question(chat_id, question, is_answered=False, is_flagged=True)
+                await self._report_unknown(chat_id, question, reason=None)
+                return
+
+            if self.settings.approval_required:
+                # Staff-approval mode: queue draft in dashboard, notify admin
+                feedback_id = await self.database.add_feedback(
+                    chat_id, question, decision.answer
+                )
+                await self._track_question(chat_id, question, is_answered=False)
+                await self._notify_saved_messages(
+                    f"📝 *Draft #{feedback_id}* waiting for approval\n\n"
+                    f"💬 Chat ID: `{chat_id}`\n"
+                    f"❓ Customer: {question}\n\n"
+                    f"🤖 Suggested reply:\n{decision.answer}\n\n"
+                    f"➡️ Approve in the admin dashboard to send."
+                )
+                return
+
+            # Fully automated — send the reply
+            await self._send_ai(chat_id, decision.answer)
+            await self._track_question(
+                chat_id,
+                question,
+                is_answered=True,
+                answer_summary=decision.answer,
+            )
+
+        except Exception:
+            logger.exception("Unexpected error processing chat %s", chat_id)
+
+    # ─────────────────────────────────────────────────────────────
+    # Sending helpers
+    # ─────────────────────────────────────────────────────────────
+
+    async def _send_ai(self, chat_id: int, text: str) -> None:
+        """Send an AI-generated reply, simulating realistic human typing."""
+        await simulate_typing(self.client, chat_id, text)
+        marker = (chat_id, text)
+        self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
+        await self.client.send_message(chat_id, text)
+        await self.learning.log_message(chat_id, "outgoing", text)
+
+    async def send_staff_reply(self, chat_id: int, text: str) -> None:
+        """Send a staff-approved reply from the admin dashboard."""
+        marker = (chat_id, text)
+        self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
+        await self.client.send_message(chat_id, text)
+        await self.learning.log_message(chat_id, "outgoing", text)
+        await self.learning.record_human_outgoing(
+            chat_id,
+            text,
+            self.settings.human_takeover_cooldown_minutes,
+        )
+        await self._resolve_analytics_question(chat_id, text)
+
+    async def _track_question(
+        self,
+        chat_id: int,
+        question: str,
+        *,
+        is_answered: bool,
+        answer_summary: str | None = None,
+        is_flagged: bool = False,
+    ) -> None:
+        if self._analytics_http is None:
+            return
+        token = self.settings.analytics_ingest_token.get_secret_value()
+        student_id = hmac.new(
+            token.encode("utf-8"),
+            str(chat_id).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        try:
+            result = await self._analytics_http.post(
+                self.settings.analytics_ingest_url,
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "student_id": student_id,
+                    "question_text": question[:10_000],
+                    "topic_category": "Uncategorized",
+                    "ai_answer_summary": answer_summary,
+                    "is_answered": is_answered,
+                    "is_flagged": is_flagged,
+                    "source_message_id": str(uuid.uuid4()),
+                },
+            )
+            result.raise_for_status()
+        except httpx.HTTPError:
+            logger.exception("Student analytics ingestion failed for chat %s", chat_id)
+
+    async def _resolve_analytics_question(self, chat_id: int, answer: str) -> None:
+        if self._analytics_http is None:
+            return
+        token = self.settings.analytics_ingest_token.get_secret_value()
+        student_id = hmac.new(
+            token.encode("utf-8"),
+            str(chat_id).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        try:
+            result = await self._analytics_http.post(
+                f"{self.settings.analytics_ingest_url}?action=resolve",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"student_id": student_id, "answer_summary": answer[:5_000]},
+            )
+            result.raise_for_status()
+        except httpx.HTTPError:
+            logger.exception("Student analytics resolution failed for chat %s", chat_id)
+
+    # ─────────────────────────────────────────────────────────────
+    # Admin notifications — always go to Saved Messages
+    # ─────────────────────────────────────────────────────────────
+
+    async def _report_unknown(
+        self, chat_id: int, question: str, reason: str | None
+    ) -> None:
+        """
+        Silently ignore the customer and immediately notify admin via Saved Messages.
+        The customer sees no reply at all — the AI pretends it didn't receive the message.
+        """
+        # Log the escalation in the database
+        escalation_id = await self.database.create_escalation(chat_id, question)
+
+        # Get sender info if possible
+        try:
+            entity = await self.client.get_entity(chat_id)
+            name = getattr(entity, "first_name", "") or ""
+            last = getattr(entity, "last_name", "") or ""
+            username = getattr(entity, "username", "") or ""
+            sender_info = f"{name} {last}".strip()
+            if username:
+                sender_info += f" (@{username})"
+            if not sender_info:
+                sender_info = str(chat_id)
+        except Exception:
+            sender_info = str(chat_id)
+
+        reason_line = f"\n⚠️ Reason: {reason}" if reason else ""
+        report = (
+            f"🔔 *Unknown Question — Manual Reply Needed*\n\n"
+            f"👤 From: {sender_info}\n"
+            f"🆔 Chat ID: `{chat_id}`\n"
+            f"📋 Escalation #: {escalation_id}{reason_line}\n\n"
+            f"❓ Message:\n{question}\n\n"
+            f"ℹ️ The AI did not reply. Please respond manually or add this topic "
+            f"to the knowledge base."
+        )
+        await self._notify_saved_messages(report)
+        logger.info(
+            "Silently ignored chat %s (escalation #%s) — reported to Saved Messages",
+            chat_id,
+            escalation_id,
+        )
+
+    async def _notify_saved_messages(self, text: str) -> None:
+        """
+        Send a notification to Saved Messages (the account's own chat).
+        This is the admin's primary alert channel.
+        Falls back to TELEGRAM_ADMIN_CHAT_ID if set.
+        """
+        # Primary: Saved Messages (chat with yourself)
+        try:
+            own_id = await self._get_own_id()
+            await self.client.send_message(own_id, text, parse_mode="md")
+        except Exception:
+            logger.exception("Failed to send to Saved Messages")
+
+        # Secondary fallback: configured admin chat/group
+        configured_id = self.settings.telegram_admin_chat_id
+        if configured_id:
+            target: str | int = (
+                int(configured_id)
+                if configured_id.lstrip("-").isdigit()
+                else configured_id
+            )
+            try:
+                await self.client.send_message(target, text, parse_mode="md")
+            except Exception:
+                logger.exception("Failed to notify admin chat %s", target)
+
+    # ─────────────────────────────────────────────────────────────
+    # Outgoing messages (human takeover detection)
+    # ─────────────────────────────────────────────────────────────
+
+    async def on_outgoing(self, event: events.NewMessage.Event) -> None:
+        """
+        Detect when the account owner sends a manual message.
+        Pause the AI for that chat for the configured cooldown period.
+        """
+        if not event.is_private or event.chat_id is None:
+            return
+
+        # Ignore Saved Messages
+        own_id = await self._get_own_id()
+        if event.chat_id == own_id:
+            return
+
+        text = (event.raw_text or "").strip()
+        if not text:
+            return
+
+        marker = (event.chat_id, text)
+        now = datetime.now(timezone.utc)
+
+        # Clean expired markers
+        self._managed_outgoing = {
+            key: exp for key, exp in self._managed_outgoing.items() if exp > now
+        }
+
+        expires_at = self._managed_outgoing.pop(marker, None)
+        if expires_at is not None:
+            # This was an AI-generated message we already tracked — not a human reply
+            return
+
+        # It's a human (staff) message — log and pause AI
+        await self.learning.log_message(event.chat_id, "outgoing", text)
+        try:
+            await self.learning.record_human_outgoing(
+                event.chat_id,
+                text,
+                self.settings.human_takeover_cooldown_minutes,
+            )
+            await self._resolve_analytics_question(event.chat_id, text)
+            logger.info(
+                "Human takeover detected for chat %s — AI paused for %d min",
+                event.chat_id,
+                self.settings.human_takeover_cooldown_minutes,
+            )
+        except Exception:
+            logger.exception("Could not record human takeover for chat %s", event.chat_id)
+
+    # ─────────────────────────────────────────────────────────────
+    # Cleanup
+    # ─────────────────────────────────────────────────────────────
+
+    async def close(self) -> None:
+        await self.debouncer.close()
+        if self._analytics_http is not None:
+            await self._analytics_http.aclose()
