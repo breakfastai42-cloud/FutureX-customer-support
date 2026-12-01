@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     telegram_api_hash: SecretStr = SecretStr("")
     telegram_phone: str | None = None
     telegram_session_path: Path = Path("data/telegram_session")
+    telegram_session_string: SecretStr = SecretStr("")
 
     # Where to send admin alerts.
     # Leave blank to use Saved Messages only (recommended).

@@ -5,7 +5,7 @@ services:
     region: oregon
     plan: starter          # upgrade to Standard for persistent disk
     buildCommand: pip install -r requirements.txt
-    startCommand: python main.py
+    startCommand: "ADMIN_HOST=0.0.0.0 ADMIN_PORT=$PORT python main.py"
 
     # Persistent disk — required so the Telegram session, SQLite DB, and
     # ChromaDB knowledge base survive restarts and redeploys.
@@ -22,24 +22,40 @@ services:
         sync: false
       - key: TELEGRAM_PHONE
         sync: false
+      - key: TELEGRAM_SESSION_STRING
+        sync: false
       - key: OPENAI_API_KEY
         sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY2
+        sync: false
+      - key: GOOGLE_API_KEY3
+        sync: false
+      - key: GOOGLE_API_KEY4
+        sync: false
+      - key: GOOGLE_API_KEY5
+        sync: false
       - key: ADMIN_PASSWORD
+        sync: false
+      - key: ANALYTICS_INGEST_URL
+        sync: false
+      - key: ANALYTICS_INGEST_TOKEN
         sync: false
 
       # ── Sensible defaults (edit in Render dashboard if needed) ────────────
       - key: LLM_PROVIDER
-        value: openai
-      - key: OPENAI_CHAT_MODEL
-        value: gpt-4o-mini
-      - key: OPENAI_EMBEDDING_MODEL
-        value: text-embedding-3-small
+        value: google
+      - key: GOOGLE_CHAT_MODEL
+        value: gemini-3.8-flash
+      - key: GOOGLE_CHAT_FALLBACK_MODELS
+        value: gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview
+      - key: GOOGLE_EMBEDDING_MODEL
+        value: gemini-embedding-001
       - key: ADMIN_USERNAME
         value: admin
       - key: ADMIN_HOST
         value: 0.0.0.0
-      - key: ADMIN_PORT
-        value: "8000"
       - key: APPROVAL_REQUIRED
         value: "false"
       - key: DEBOUNCE_SECONDS

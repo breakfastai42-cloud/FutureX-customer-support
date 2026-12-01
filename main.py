@@ -5,11 +5,13 @@ Starts the Telethon userbot + FastAPI admin dashboard concurrently.
 import asyncio
 import logging
 from pathlib import Path
+import sys
 from typing import Any
 
 import uvicorn
 import yaml
 from telethon import TelegramClient
+from telethon.sessions import StringSession
 
 from admin_panel.api import create_app
 from config.settings import get_settings
@@ -94,8 +96,10 @@ async def run() -> None:
 
     # ── Telegram client ────────────────────────────────────────────────────
     settings.telegram_session_path.parent.mkdir(parents=True, exist_ok=True)
+    session_string = settings.telegram_session_string.get_secret_value().strip()
+    session = StringSession(session_string) if session_string else str(settings.telegram_session_path)
     client = TelegramClient(
-        str(settings.telegram_session_path),
+        session,
         settings.telegram_api_id,
         settings.telegram_api_hash.get_secret_value(),
     )
@@ -116,6 +120,12 @@ async def run() -> None:
     logger.info("Admin dashboard will be at http://%s:%s/", settings.admin_host, settings.admin_port)
 
     try:
+        await client.connect()
+        if not await client.is_user_authorized() and not sys.stdin.isatty():
+            raise RuntimeError(
+                "Telegram is not authorized and this service has no interactive console. "
+                "Generate a TELEGRAM_SESSION_STRING on your PC and add it to Render."
+            )
         await client.start(phone=settings.telegram_phone or None)
         me = await client.get_me()
         logger.info(

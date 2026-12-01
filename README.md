@@ -37,7 +37,15 @@ Start the application from the project directory:
 python main.py
 ```
 
-On the first run, Telethon may ask for your phone verification code and (if enabled) two-step verification password. The session file grants access to the Telegram account: keep it private and never commit or share it. The admin panel is at `http://127.0.0.1:8000/`.
+On the first local run, Telethon may ask for your phone verification code and (if enabled) two-step verification password. The session file grants access to the Telegram account: keep it private and never commit or share it.
+
+For a non-interactive host such as Render, authenticate locally and store the resulting StringSession as a secret environment variable:
+
+```powershell
+python -m scripts.generate_telegram_session
+```
+
+Enter the Telegram verification code and 2FA password only in your local PowerShell prompt. Copy the printed session string into Render's `TELEGRAM_SESSION_STRING` environment variable; do not paste it into chat or commit it. The admin panel is at `http://127.0.0.1:8000/`.
 
 ## Architecture
 
