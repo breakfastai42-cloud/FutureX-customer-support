@@ -58,6 +58,21 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(decision.escalate)
 
+    async def test_escalation_returns_configured_language_fallback(self) -> None:
+        rag = FakeRAG(
+            [{"id": "faq:0", "title": "Returns", "text": "Returns accepted.", "similarity": 0.1}]
+        )
+        llm = FakeLLM({"answer": "Ignored.", "sources": [], "language": "am"})
+        responder = AntiHallucination(
+            llm, rag, {"fallback_messages": {"am": "ይቅርታ፣ እያጣራን ነው።"}}, 0.35, 5
+        )
+
+        decision = await responder.answer("ጥያቄ")
+
+        self.assertTrue(decision.escalate)
+        self.assertEqual(decision.answer, "ይቅርታ፣ እያጣራን ነው።")
+        self.assertEqual(decision.language, "am")
+
 
 if __name__ == "__main__":
     unittest.main()

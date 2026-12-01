@@ -33,6 +33,15 @@ def _is_model_unavailable(error: Exception) -> bool:
     )
 
 
+def _is_transient_server_error(error: Exception) -> bool:
+    codes = (getattr(error, "code", None), getattr(error, "status_code", None))
+    message = str(error).upper()
+    return any(isinstance(code, int) and 500 <= code < 600 for code in codes) or any(
+        marker in message
+        for marker in ("UNAVAILABLE", "INTERNAL_SERVER_ERROR", "DEADLINE_EXCEEDED")
+    )
+
+
 class LLMClient:
     """Small async adapter for OpenAI and Google GenAI text and embedding APIs."""
 
@@ -93,7 +102,11 @@ class LLMClient:
                 try:
                     return await operation(self._get_google(slot, key), model)
                 except Exception as exc:
-                    if not (_is_quota_exhausted(exc) or _is_model_unavailable(exc)):
+                    if not (
+                        _is_quota_exhausted(exc)
+                        or _is_model_unavailable(exc)
+                        or _is_transient_server_error(exc)
+                    ):
                         raise
                     last_error = exc
                     logger.warning(

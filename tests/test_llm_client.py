@@ -8,6 +8,10 @@ class QuotaExceeded(Exception):
     code = 429
 
 
+class ServiceUnavailable(Exception):
+    code = 503
+
+
 class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
     def create_client(self) -> LLMClient:
         settings = Settings(
@@ -50,6 +54,30 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         answer = await client._with_google_fallback(
             generate, client._google_chat_models(), "chat completion"
+        )
+
+    async def test_tries_fallback_model_after_service_unavailable(self) -> None:
+        client = self.create_client()
+        calls: list[tuple[int, str]] = []
+
+        async def generate(api_client: dict[str, object], model: str) -> str:
+            calls.append((int(api_client["slot"]), model))
+            if model == "gemini-primary":
+                raise ServiceUnavailable("503 UNAVAILABLE")
+            return f"{api_client['key']}:{model}"
+
+        answer = await client._with_google_fallback(
+            generate, client._google_chat_models(), "chat completion"
+        )
+
+        self.assertEqual(answer, "key-1:gemini-fallback")
+        self.assertEqual(
+            calls,
+            [
+                (1, "gemini-primary"),
+                (2, "gemini-primary"),
+                (1, "gemini-fallback"),
+            ],
         )
 
         self.assertEqual(answer, "key-1:gemini-fallback")

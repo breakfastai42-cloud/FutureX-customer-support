@@ -5,8 +5,8 @@ Telethon userbot that acts as a real person responding to incoming DMs.
 Behavior:
  - Answers every private message using the RAG knowledge base + LLM
  - If the AI is CONFIDENT → reply naturally (simulating a real person typing)
- - If the AI does NOT KNOW → silently ignore the customer (no reply sent)
-   but immediately report to admin via Saved Messages with full details
+ - If the AI does NOT KNOW → send a configured holding reply and report to admin
+   via Saved Messages with full details
  - If the human (account owner) sends a manual reply → AI pauses for that
    chat for the configured cooldown
  - Approval mode (optional): staff must approve drafts before they are sent
@@ -118,8 +118,8 @@ class UserBot:
         Decide what to do with the batched customer message.
 
         If CONFIDENT  → reply naturally
-        If UNKNOWN    → stay silent, report to admin Saved Messages
-        If ERROR      → stay silent, report to admin Saved Messages
+        If UNKNOWN    → send a holding reply and report to admin
+        If ERROR      → send a safe holding reply and report to admin
         """
         if await self.database.is_paused(chat_id):
             return
@@ -136,13 +136,19 @@ class UserBot:
                     chat_id,
                     question,
                     reason="⚠️ AI service error — could not generate a response.",
+                    holding_message=self.responder.fallback("en"),
                 )
                 return
 
             if decision.escalate:
-                # AI does NOT know the answer → silent ignore + report admin
+                # AI does NOT know the answer → send a holding reply and report admin
                 await self._track_question(chat_id, question, is_answered=False, is_flagged=True)
-                await self._report_unknown(chat_id, question, reason=None)
+                await self._report_unknown(
+                    chat_id,
+                    question,
+                    reason=None,
+                    holding_message=decision.answer,
+                )
                 return
 
             if self.settings.approval_required:
@@ -256,14 +262,21 @@ class UserBot:
     # ─────────────────────────────────────────────────────────────
 
     async def _report_unknown(
-        self, chat_id: int, question: str, reason: str | None
+        self,
+        chat_id: int,
+        question: str,
+        reason: str | None,
+        holding_message: str | None = None,
     ) -> None:
         """
-        Silently ignore the customer and immediately notify admin via Saved Messages.
-        The customer sees no reply at all — the AI pretends it didn't receive the message.
+        Pause the chat, send a safe holding reply, and notify admin via Saved Messages.
         """
         # Log the escalation in the database
         escalation_id = await self.database.create_escalation(chat_id, question)
+
+        holding_sent = False
+        if holding_message:
+            holding_sent = await self._send_holding_message(chat_id, holding_message)
 
         # Get sender info if possible
         try:
@@ -280,21 +293,39 @@ class UserBot:
             sender_info = str(chat_id)
 
         reason_line = f"\n⚠️ Reason: {reason}" if reason else ""
+        follow_up = (
+            "ℹ️ A holding message was sent. Please follow up manually or add this topic "
+            "to the knowledge base."
+            if holding_sent
+            else "⚠️ No holding message was sent. Please reply manually and add this topic "
+            "to the knowledge base."
+        )
         report = (
             f"🔔 *Unknown Question — Manual Reply Needed*\n\n"
             f"👤 From: {sender_info}\n"
             f"🆔 Chat ID: `{chat_id}`\n"
             f"📋 Escalation #: {escalation_id}{reason_line}\n\n"
             f"❓ Message:\n{question}\n\n"
-            f"ℹ️ The AI did not reply. Please respond manually or add this topic "
-            f"to the knowledge base."
+            f"{follow_up}"
         )
         await self._notify_saved_messages(report)
         logger.info(
-            "Silently ignored chat %s (escalation #%s) — reported to Saved Messages",
+            "Escalated chat %s as #%s; holding reply sent: %s",
             chat_id,
             escalation_id,
+            holding_sent,
         )
+
+    async def _send_holding_message(self, chat_id: int, text: str) -> bool:
+        if not text:
+            logger.error("No holding message configured for chat %s", chat_id)
+            return False
+        try:
+            await self._send_ai(chat_id, text)
+            return True
+        except Exception:
+            logger.exception("Failed to send holding message to chat %s", chat_id)
+            return False
 
     async def _notify_saved_messages(self, text: str) -> None:
         """

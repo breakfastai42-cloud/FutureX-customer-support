@@ -3,7 +3,7 @@ Anti-Hallucination engine — strictly grounds every reply in the RAG knowledge 
 
 Decision outcomes:
   escalate=False  → AI is confident, send the reply
-  escalate=True   → AI does not know; caller must silently ignore + report to admin
+  escalate=True   → AI does not know; send the configured holding reply and report to admin
 """
 from __future__ import annotations
 
@@ -42,7 +42,8 @@ class AntiHallucination:
 
     def fallback(self, language: str) -> str:
         messages = self.persona.get("fallback_messages", {})
-        return messages.get(language, messages.get("en", "Let me check that for you."))
+        message = messages.get(language) or messages.get("en")
+        return message if isinstance(message, str) and message else "Let me check that for you."
 
     async def answer(self, question: str, opening: bool = False) -> ReplyDecision:
         # Retrieve knowledge base chunks
@@ -140,5 +141,5 @@ STYLE EXAMPLES (tone reference only — not factual sources):
         return ReplyDecision(answer, False, language, tuple(source_ids))
 
     def _escalation(self, language: str) -> ReplyDecision:
-        """Return a silent-escalation decision (no reply to customer)."""
-        return ReplyDecision("", True, language)
+        """Return a localized holding reply and mark the question for human handoff."""
+        return ReplyDecision(self.fallback(language), True, language)
