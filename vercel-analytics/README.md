@@ -20,7 +20,7 @@ npm install
 Copy-Item .env.example .env.local
 ```
 
-Set `DATABASE_URL`, `ANALYTICS_API_TOKEN`, `ANALYTICS_INGEST_TOKEN`, `GEMINI_API_KEY`, and `CRON_SECRET` in `.env.local`. Use separate long random values for each token. Then:
+Set `DATABASE_URL`, `ANALYTICS_API_TOKEN`, `ANALYTICS_INGEST_TOKEN`, `GEMINI_API_KEY`, and `CRON_SECRET` in `.env.local`. Add `GEMINI_API_KEY2` through `GEMINI_API_KEY5` as optional backups. Use separate long random values for each token. On quota exhaustion, each key is tried in order before moving to the next model. `GEMINI_MODELS` controls model fallback order; the default uses Gemini 3.8 Flash, 3.6 Flash, 3.5 Flash-Lite, 3.1 Flash-Lite, and 3 Flash Preview. Keys belonging to the same Google project share its quota. Gemini 2.5 Flash is deprecated and 3.8 Flash-Lite is TTS-only, so neither is used for text generation. Then:
 
 ```powershell
 npm run db:setup
@@ -37,7 +37,7 @@ After starting `vercel dev` with the seeded Neon database and `ANALYTICS_API_TOK
 ## Vercel deployment
 
 1. Import the repository and set the Vercel **Root Directory** to `vercel-analytics`.
-2. Set `DATABASE_URL` to Neon’s pooled connection string, plus `ANALYTICS_API_TOKEN`, `ANALYTICS_INGEST_TOKEN`, `GEMINI_API_KEY`, and `CRON_SECRET` in Preview/Production environment settings.
+2. Set `DATABASE_URL` to Neon’s pooled connection string, plus `ANALYTICS_API_TOKEN`, `ANALYTICS_INGEST_TOKEN`, `GEMINI_API_KEY`, and `CRON_SECRET` in Preview/Production environment settings. Add `GEMINI_API_KEY2` through `GEMINI_API_KEY5` only if you have separate Gemini projects/quotas.
 3. Run `npm run db:setup` and (only for a demo environment) `npm run db:seed` against the intended Neon database.
 4. Deploy. The dashboard requires the `ANALYTICS_API_TOKEN`; enter it when prompted. Vercel Cron invokes the prior complete Monday–Sunday week at 00:00 UTC each Monday.
 5. To connect the Python Telegram service, set its `ANALYTICS_INGEST_URL=https://<deployment>/api/questions` and matching `ANALYTICS_INGEST_TOKEN`.

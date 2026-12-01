@@ -1,11 +1,36 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import logging
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from config.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+
+def _is_quota_exhausted(error: Exception) -> bool:
+    code = getattr(error, "code", None)
+    status_code = getattr(error, "status_code", None)
+    message = str(error).upper()
+    return (
+        code == 429
+        or status_code == 429
+        or "RESOURCE_EXHAUSTED" in message
+        or "QUOTA_EXCEEDED" in message
+    )
+
+
+def _is_model_unavailable(error: Exception) -> bool:
+    code = getattr(error, "code", None)
+    message = str(error).upper()
+    return (
+        code == 404
+        or "MODEL_NOT_FOUND" in message
+        or ("NOT_FOUND" in message and "MODEL" in message)
+    )
 
 
 class LLMClient:
@@ -14,7 +39,7 @@ class LLMClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._openai: Any = None
-        self._google: Any = None
+        self._google_clients: dict[int, Any] = {}
 
     def _get_openai(self) -> Any:
         if self._openai is None:
@@ -26,15 +51,68 @@ class LLMClient:
             self._openai = AsyncOpenAI(api_key=key)
         return self._openai
 
-    def _get_google(self) -> Any:
-        if self._google is None:
+    def _google_api_keys(self) -> list[tuple[int, str]]:
+        configured = (
+            self.settings.google_api_key,
+            self.settings.google_api_key2,
+            self.settings.google_api_key3,
+            self.settings.google_api_key4,
+            self.settings.google_api_key5,
+        )
+        return [
+            (slot, secret.get_secret_value())
+            for slot, secret in enumerate(configured, start=1)
+            if secret.get_secret_value()
+        ]
+
+    def _get_google(self, slot: int, key: str) -> Any:
+        if slot not in self._google_clients:
             from google import genai
 
-            key = self.settings.google_api_key.get_secret_value()
-            if not key:
-                raise RuntimeError("GOOGLE_API_KEY is required when LLM_PROVIDER=google")
-            self._google = genai.Client(api_key=key)
-        return self._google
+            self._google_clients[slot] = genai.Client(api_key=key)
+        return self._google_clients[slot]
+
+    async def _with_google_fallback(
+        self,
+        operation: Callable[[Any, str], Awaitable[Any]],
+        models: Sequence[str],
+        operation_name: str,
+    ) -> Any:
+        api_keys = self._google_api_keys()
+        if not api_keys:
+            raise RuntimeError(
+                "At least one GOOGLE_API_KEY through GOOGLE_API_KEY5 is required "
+                "when LLM_PROVIDER=google"
+            )
+        if not models:
+            raise RuntimeError(f"No Google models are configured for {operation_name}")
+
+        last_error: Exception | None = None
+        for model in models:
+            for slot, key in api_keys:
+                try:
+                    return await operation(self._get_google(slot, key), model)
+                except Exception as exc:
+                    if not (_is_quota_exhausted(exc) or _is_model_unavailable(exc)):
+                        raise
+                    last_error = exc
+                    logger.warning(
+                        "Google %s failed for key slot %s and model %s; trying a fallback",
+                        operation_name,
+                        slot,
+                        model,
+                    )
+
+        raise RuntimeError(
+            f"Google {operation_name} exhausted configured API keys and models"
+        ) from last_error
+
+    def _google_chat_models(self) -> list[str]:
+        configured = [
+            self.settings.google_chat_model,
+            *self.settings.google_chat_fallback_models.split(","),
+        ]
+        return list(dict.fromkeys(model.strip() for model in configured if model.strip()))
 
     async def complete_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
         if self.settings.llm_provider == "openai":
@@ -51,16 +129,25 @@ class LLMClient:
         else:
             from google.genai import types
 
-            response = await self._get_google().aio.models.generate_content(
-                model=self.settings.google_chat_model,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    temperature=0.1,
-                    response_mime_type="application/json",
-                ),
+            config = types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.1,
+                response_mime_type="application/json",
             )
-            text = response.text
+
+            async def generate(client: Any, model: str) -> Any:
+                response = await client.aio.models.generate_content(
+                    model=model,
+                    contents=user_prompt,
+                    config=config,
+                )
+                return response.text
+
+            text = await self._with_google_fallback(
+                generate,
+                self._google_chat_models(),
+                "chat completion",
+            )
         if not text:
             raise RuntimeError("The configured LLM returned an empty response")
         try:
@@ -87,10 +174,19 @@ class LLMClient:
 
         from google.genai import types
 
-        response = await self._get_google().aio.models.embed_content(
-            model=self.settings.google_embedding_model,
-            contents=list(texts),
-            config=types.EmbedContentConfig(task_type=task_type),
+        config = types.EmbedContentConfig(task_type=task_type)
+
+        async def embed(client: Any, model: str) -> Any:
+            return await client.aio.models.embed_content(
+                model=model,
+                contents=list(texts),
+                config=config,
+            )
+
+        response = await self._with_google_fallback(
+            embed,
+            [self.settings.google_embedding_model],
+            "embedding",
         )
         embeddings = response.embeddings
         if embeddings is None or len(embeddings) != len(texts):
@@ -103,5 +199,5 @@ class LLMClient:
     async def close(self) -> None:
         if self._openai is not None:
             await self._openai.close()
-        if self._google is not None:
-            await self._google.aio.aclose()
+        for client in self._google_clients.values():
+            await client.aio.aclose()

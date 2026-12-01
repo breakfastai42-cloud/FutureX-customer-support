@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { generateWeeklyBrief } from "../src/server/report.ts";
+
+const reportData: Parameters<typeof generateWeeklyBrief>[2] = {
+  weekStart: "2026-11-23",
+  weekEnd: "2026-11-29",
+  totals: { total_questions: 2, unique_students: 2, open_questions: 1 },
+  groups: [{
+    question_group: "registration",
+    representative_question: "How do I register?",
+    ask_count: 2,
+  }],
+  topics: [{ topic_category: "Registration", count: 2 }],
+  hourly: [{ day_of_week: 1, hour_of_day: 9, count: 2 }],
+  unanswered: [{ question_text: "How do I register?", topic_category: "Registration" }],
+};
+
+function successResponse() {
+  return new Response(JSON.stringify({
+    candidates: [{
+      content: {
+        parts: [{
+          text: JSON.stringify({
+            executive_summary: "Two registration questions were asked.",
+            top_struggles: ["Registration"],
+            activity_patterns: ["Monday morning"],
+            recommendations: ["Clarify registration steps."],
+          }),
+        }],
+      },
+    }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+}
+
+test("rotates API keys before trying the next Gemini model on quota exhaustion", async () => {
+  const originalFetch = globalThis.fetch;
+  const attempts: Array<{ key: string | null; model: string }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const key = new Headers(init?.headers).get("x-goog-api-key");
+    const model = url.pathname.split("/models/")[1].split(":")[0];
+    attempts.push({ key, model });
+    if (model === "gemini-3.8-flash") {
+      return new Response('{"error":{"status":"RESOURCE_EXHAUSTED"}}', { status: 429 });
+    }
+    return successResponse();
+  };
+
+  try {
+    const brief = await generateWeeklyBrief(
+      ["primary-key", "backup-key"],
+      ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+      reportData,
+    );
+
+    assert.equal(brief.executive_summary, "Two registration questions were asked.");
+    assert.deepEqual(attempts, [
+      { key: "primary-key", model: "gemini-3.8-flash" },
+      { key: "backup-key", model: "gemini-3.8-flash" },
+      { key: "primary-key", model: "gemini-3.5-flash-lite" },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not hide non-quota Gemini errors by switching keys", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts += 1;
+    return new Response('{"error":{"status":"PERMISSION_DENIED"}}', { status: 403 });
+  };
+
+  try {
+    await assert.rejects(
+      generateWeeklyBrief(["primary-key", "backup-key"], ["gemini-3.8-flash"], reportData),
+      /Gemini report request failed \(403\)/,
+    );
+    assert.equal(attempts, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

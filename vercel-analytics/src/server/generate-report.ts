@@ -2,17 +2,37 @@ import { getSql } from "./db.js";
 import { collectWeeklyData, generateWeeklyBrief } from "./report.js";
 
 export async function generateAndSaveWeeklyReport() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    const error = new Error("GEMINI_API_KEY is not configured");
+  const apiKeys = [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY2,
+    process.env.GEMINI_API_KEY3,
+    process.env.GEMINI_API_KEY4,
+    process.env.GEMINI_API_KEY5,
+  ].filter((key): key is string => Boolean(key?.trim()));
+  if (apiKeys.length === 0) {
+    const error = new Error("At least one GEMINI_API_KEY is not configured");
     error.name = "GeminiNotConfiguredError";
     throw error;
   }
+  const defaultModels = [
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+  ];
+  const models = (process.env.GEMINI_MODELS || [
+    process.env.GEMINI_MODEL || defaultModels[0],
+    ...defaultModels.slice(1),
+  ].join(","))
+    .split(",")
+    .map((model) => model.trim())
+    .filter(Boolean);
   const sql = getSql();
   const data = await collectWeeklyData(sql, new Date());
   const brief = await generateWeeklyBrief(
-    apiKey,
-    process.env.GEMINI_MODEL || "gemini-2.5-flash",
+    apiKeys,
+    models,
     data,
   );
   const insights = {

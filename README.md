@@ -26,7 +26,7 @@ Copy-Item .env.example .env
 Edit `.env`:
 
 1. Create Telegram API credentials at [my.telegram.org](https://my.telegram.org) and set `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and optionally `TELEGRAM_PHONE`.
-2. Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=google` with `GOOGLE_API_KEY`. Select models suitable for your supported languages.
+2. Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=google` with `GOOGLE_API_KEY`. Optional `GOOGLE_API_KEY2` through `GOOGLE_API_KEY5` are tried on quota exhaustion. The Google chat model falls back through `GOOGLE_CHAT_FALLBACK_MODELS`; keep `GOOGLE_EMBEDDING_MODEL` fixed so stored vectors remain compatible. Google keys in the same project share quota, so backups only add capacity when they have independent quotas.
 3. Set a unique `ADMIN_PASSWORD`. Optionally set `TELEGRAM_ADMIN_CHAT_ID` to a staff group/user to receive handoff and draft notifications.
 4. Review the debounce, cooldown, retrieval similarity, and upload-size settings.
 5. Customize the company name, opening greeting, voice, and localized holding messages in `config/persona.yaml`.

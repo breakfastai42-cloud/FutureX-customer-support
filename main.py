@@ -52,15 +52,24 @@ async def run() -> None:
             "Set it in your .env file or Render environment variables."
         )
 
-    provider_key = (
-        settings.openai_api_key.get_secret_value()
-        if settings.llm_provider == "openai"
-        else settings.google_api_key.get_secret_value()
-    )
+    if settings.llm_provider == "openai":
+        provider_key = settings.openai_api_key.get_secret_value()
+    else:
+        google_keys = (
+            settings.google_api_key,
+            settings.google_api_key2,
+            settings.google_api_key3,
+            settings.google_api_key4,
+            settings.google_api_key5,
+        )
+        provider_key = next(
+            (key.get_secret_value() for key in google_keys if key.get_secret_value()),
+            "",
+        )
     if not provider_key:
         raise RuntimeError(
             f"LLM_PROVIDER is set to '{settings.llm_provider}' but the matching API key is empty.\n"
-            f"Set OPENAI_API_KEY or GOOGLE_API_KEY in your environment."
+            f"Set OPENAI_API_KEY or at least one of GOOGLE_API_KEY through GOOGLE_API_KEY5."
         )
 
     logger.info("Starting FutureX Education AI Support Bot...")

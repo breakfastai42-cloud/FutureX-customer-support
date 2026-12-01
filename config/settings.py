@@ -36,7 +36,14 @@ class Settings(BaseSettings):
     openai_chat_model: str = "gpt-4o-mini"          # cheaper, still great
     openai_embedding_model: str = "text-embedding-3-small"
     google_api_key: SecretStr = SecretStr("")
-    google_chat_model: str = "gemini-2.5-flash"
+    google_api_key2: SecretStr = SecretStr("")
+    google_api_key3: SecretStr = SecretStr("")
+    google_api_key4: SecretStr = SecretStr("")
+    google_api_key5: SecretStr = SecretStr("")
+    google_chat_model: str = "gemini-3.8-flash"
+    google_chat_fallback_models: str = (
+        "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview"
+    )
     google_embedding_model: str = "gemini-embedding-001"
 
     # ── Local persistence ────────────────────────────────────────────────────
