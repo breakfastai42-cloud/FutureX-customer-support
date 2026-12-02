@@ -28,6 +28,18 @@ class FakeLLM:
         return self.result
 
 
+class SequenceLLM:
+    def __init__(self, results: list[dict[str, object]]) -> None:
+        self.results = results
+        self.calls = 0
+        self.prompts: list[str] = []
+
+    async def complete_json(self, system_prompt: str, user_prompt: str) -> dict[str, object]:
+        self.calls += 1
+        self.prompts.append(system_prompt)
+        return self.results.pop(0)
+
+
 class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
     async def test_accepts_answer_with_retrieved_citation(self) -> None:
         rag = FakeRAG(
@@ -81,7 +93,7 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_amharic_transliterated_small_talk_uses_llm_in_input_language(self) -> None:
         rag = FakeRAG([])
-        expected_reply = "Dehna negn, ameseginalehu. Endet liridawo?"
+        expected_reply = "ደህና ነኝ፣ አመሰግናለሁ። እርስዎስ?"
         llm = FakeLLM({"answer": expected_reply, "sources": [], "language": "am"})
         responder = AntiHallucination(llm, rag, {}, 0.35, 5)
 
@@ -96,11 +108,71 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rag.retrieve_calls, 0)
         self.assertTrue(
             all(
-                "Amharic transliterated with Latin letters" in prompt
-                and "do not switch to English" in prompt
+                "amharic transliterated with latin letters" in prompt.casefold()
+                and "ethiopic (fidel) script" in prompt.casefold()
+                and "do not use latin transliteration" in prompt.casefold()
                 for prompt in llm.prompts
             )
         )
+
+    async def test_transliterated_amharic_retries_when_model_uses_latin_script(self) -> None:
+        rag = FakeRAG([])
+        llm = SequenceLLM(
+            [
+                {"answer": "Dehna negn.", "language": "am"},
+                {"answer": "ደህና ነኝ።", "language": "am"},
+            ]
+        )
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("endet neh")
+
+        self.assertEqual(decision.answer, "ደህና ነኝ።")
+        self.assertEqual(decision.language, "am")
+        self.assertEqual(llm.calls, 2)
+        self.assertIn("SCRIPT CORRECTION", llm.prompts[1])
+
+    async def test_transliterated_social_reply_never_returns_latin_after_retry(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM({"answer": "You're welcome!", "language": "am"})
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("amesegnalehu")
+
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.answer, "ምንም አይደል፣ በደስታ! 😊")
+        self.assertEqual(llm.calls, 2)
+
+    async def test_transliterated_company_question_is_amharic_fidel_and_grounded(self) -> None:
+        rag = FakeRAG(
+            [{"id": "registration:0", "title": "Registration", "text": "Register in the app.", "similarity": 0.8}]
+        )
+        llm = SequenceLLM(
+            [
+                {
+                    "answer": "Register in the app.",
+                    "sources": ["registration:0"],
+                    "language": "en",
+                },
+                {
+                    "answer": "በመተግበሪያው ይመዝገቡ።",
+                    "sources": ["registration:0"],
+                    "language": "am",
+                },
+            ]
+        )
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer(
+            "selam endedt new le 12tegna kfl memezgeb yemichilew"
+        )
+
+        self.assertEqual(decision.language, "am")
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.answer, "በመተግበሪያው ይመዝገቡ።")
+        self.assertEqual(decision.source_ids, ("registration:0",))
+        self.assertEqual(llm.calls, 2)
+        self.assertIn("SCRIPT CORRECTION", llm.prompts[1])
 
     async def test_company_question_still_uses_grounded_path(self) -> None:
         rag = FakeRAG([])
@@ -117,6 +189,10 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(responder.language_for("ednet neh"), "am")
         self.assertEqual(responder.language_for("ሰላም"), "am")
+        self.assertEqual(
+            responder.language_for("selam endedt new le 12tegna kfl memezgeb yemichilew"),
+            "am",
+        )
         self.assertEqual(responder.language_for("hello"), "en")
 
 

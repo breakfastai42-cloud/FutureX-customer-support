@@ -513,8 +513,16 @@
         return;
       }
       $("#setup-banner").classList.add("hidden");
+      if (!health.databaseReady) {
+        showBanner("Vercel cannot connect to Neon. Check DATABASE_URL in the correct Vercel environment (Preview or Production), then redeploy.");
+        return;
+      }
+      if (!health.schemaReady) {
+        showBanner("Neon is connected, but the analytics tables are missing. Run `npm run db:setup` in vercel-analytics against this same database, then reload.");
+        return;
+      }
       if (!health.dashboardAuthConfigured) {
-        showBanner("Neon is connected, but ANALYTICS_API_TOKEN is missing. Configure a long random token in Vercel Environment Variables to open the protected dashboard.");
+        showBanner("Neon is connected, but ANALYTICS_API_TOKEN is missing. Add it in Vercel Project Settings → Environment Variables, then redeploy.");
         return;
       }
       if (!state.token) {
@@ -533,7 +541,13 @@
     $("#auth-error").textContent = "";
     try {
       const response = await fetch("/api/analytics?period=7", { headers: { Authorization: `Bearer ${token}` } });
-      if (!response.ok) throw new Error(response.status === 401 ? "That token was not accepted." : "Could not load analytics.");
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const message = response.status === 401
+          ? "Token not accepted. Enter the exact ANALYTICS_API_TOKEN from this Vercel deployment's environment variables."
+          : payload.error || `Analytics API returned ${response.status}.`;
+        throw new Error(message);
+      }
       state.token = token;
       sessionStorage.setItem("futurex-analytics-token", token);
       $("#auth-dialog").close();

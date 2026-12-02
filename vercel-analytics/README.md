@@ -5,7 +5,7 @@ This is an isolated TypeScript/Vercel analytics service alongside the existing P
 ## Plan and architecture
 
 - **Database:** `schema.sql` defines indexed `student_questions` and `weekly_reports` tables. `scripts/setup-db.ts` applies the schema; `scripts/seed.ts` inserts repeatable synthetic activity for dashboard preview.
-- **Vercel APIs:** `/api/analytics` returns daily activity, KPIs, topic groups, activity heatmap, top repeated question groups, and unanswered/flagged items. `/api/questions` provides authenticated search/filter/pagination, CSV export, and a separately authenticated ingest endpoint.
+- **Vercel APIs:** `/api/analytics` returns daily activity, KPIs, topic groups, activity heatmap, top repeated question groups, and unanswered/flagged items. `/api/questions` provides authenticated search/filter/pagination, CSV export, and a separately authenticated ingest endpoint. `/api/health` checks Neon connectivity and required tables without exposing credentials.
 - **Reports:** `/api/reports/generate` creates a JSON weekly brief with Gemini; `/api/cron/weekly-report` is protected by `CRON_SECRET` and runs weekly as configured in `vercel.json`. Reports are upserted by week.
 - **Dashboard:** Static responsive UI with activity charts, topic distribution, rankings, heatmap, question explorer/detail drawer, report history/generation, CSV export, print/PDF, demo preview, and light/dark mode.
 - **Chatbot integration:** If `ANALYTICS_INGEST_URL` and `ANALYTICS_INGEST_TOKEN` are configured in the Python app, processed Telegram questions are sent to this API. Telegram chat identifiers are HMAC-pseudonymized before they leave the Python service.
@@ -39,7 +39,7 @@ After starting `vercel dev` with the seeded Neon database and `ANALYTICS_API_TOK
 1. Import the repository and set the Vercel **Root Directory** to `vercel-analytics`.
 2. Set `DATABASE_URL` to Neon’s pooled connection string, plus `ANALYTICS_API_TOKEN`, `ANALYTICS_INGEST_TOKEN`, `GEMINI_API_KEY`, and `CRON_SECRET` in Preview/Production environment settings. Add `GEMINI_API_KEY2` through `GEMINI_API_KEY5` only if you have separate Gemini projects/quotas.
 3. Run `npm run db:setup` and (only for a demo environment) `npm run db:seed` against the intended Neon database.
-4. Deploy. The dashboard requires the `ANALYTICS_API_TOKEN`; enter it when prompted. Vercel Cron invokes the prior complete Monday–Sunday week at 00:00 UTC each Monday.
+4. Deploy. The dashboard requires the exact `ANALYTICS_API_TOKEN` value configured for that Vercel environment; enter it when prompted. If `/api/health` reports missing tables, run `npm run db:setup` against the same `DATABASE_URL`. Vercel Cron invokes the prior complete Monday–Sunday week at 00:00 UTC each Monday.
 5. To connect the Python Telegram service, set its `ANALYTICS_INGEST_URL=https://<deployment>/api/questions` and matching `ANALYTICS_INGEST_TOKEN`.
 
 All data APIs require bearer-token authentication. The ingestion route uses its own token, and the cron route accepts only `CRON_SECRET`. `/api/health` reports whether configuration exists without disclosing credentials. SQL values use Neon’s parameterized tagged-template API.
