@@ -71,8 +71,18 @@
       headers: { ...tokenHeaders(), ...(options.headers || {}) },
     });
     if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      const error = new Error(payload.error || `Request failed (${response.status})`);
+      const body = await response.text();
+      let message = "";
+      try {
+        const payload = JSON.parse(body);
+        if (typeof payload?.error === "string") message = payload.error;
+      } catch {
+        const contentType = response.headers.get("content-type") || "";
+        if (!contentType.includes("text/html")) {
+          message = body.replace(/\s+/g, " ").trim().slice(0, 240);
+        }
+      }
+      const error = new Error(message || `Request failed (${response.status})`);
       error.status = response.status;
       throw error;
     }
