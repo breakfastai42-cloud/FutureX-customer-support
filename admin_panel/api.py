@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field, field_validator
@@ -116,6 +116,18 @@ def create_app(
                 headers={"WWW-Authenticate": "Basic"},
             )
         return credentials.username
+
+    @app.get("/healthz", include_in_schema=False)
+    async def health_check() -> JSONResponse:
+        return JSONResponse(
+            {"status": "ok"},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/status", response_class=HTMLResponse, include_in_schema=False)
+    async def service_status() -> HTMLResponse:
+        template = template_environment.get_template("status.html")
+        return HTMLResponse(template.render())
 
     @app.get("/", response_class=HTMLResponse)
     async def index(_: str = Depends(require_admin)) -> HTMLResponse:

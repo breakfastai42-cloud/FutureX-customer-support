@@ -36,6 +36,13 @@ class AdminPanelTests(unittest.TestCase):
         with TestClient(app) as client:
             self.assertEqual(client.get("/").status_code, 401)
             self.assertEqual(client.get("/api/chats/paused").status_code, 401)
+            health = client.get("/healthz")
+            self.assertEqual(health.status_code, 200)
+            self.assertEqual(health.json(), {"status": "ok"})
+            self.assertEqual(health.headers["cache-control"], "no-store")
+            status = client.get("/status")
+            self.assertEqual(status.status_code, 200)
+            self.assertIn("Support is running", status.text)
             authenticated = client.get("/", auth=("staff", "0123456789abcdef"))
             self.assertEqual(authenticated.status_code, 200)
             self.assertIn("Customer Service", authenticated.text)

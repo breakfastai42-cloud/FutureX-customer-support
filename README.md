@@ -48,6 +48,12 @@ python -m scripts.generate_telegram_session
 
 Enter the Telegram verification code and 2FA password only in your local PowerShell prompt. Copy the printed session string into Render's `TELEGRAM_SESSION_STRING` environment variable; do not paste it into chat or commit it. The admin panel is at `http://127.0.0.1:8000/`.
 
+### Render uptime monitoring
+
+The service provides a public status page at `/status` and a lightweight JSON health check at `/healthz`. Configure an HTTP uptime monitor to request `https://<your-service>.onrender.com/healthz` every 5 minutes; it should receive HTTP 200 with `{"status":"ok"}`. The staff dashboard at `/` remains protected by HTTP Basic authentication.
+
+Health checks can help reveal availability, but Render may still spin down a free service or change how monitor traffic is treated. For guaranteed always-on operation, use a Render plan that includes it. The checked-in `render.yaml` currently specifies the `starter` plan, so confirm the deployed service's plan in the Render dashboard.
+
 ## Architecture
 
 - `telegram_client/userbot.py`: private-message handling, read acknowledgments, debouncing, draft/auto-reply flow, human takeover detection, and optional staff notifications.
