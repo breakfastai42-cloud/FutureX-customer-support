@@ -1,4 +1,4 @@
-import { startOfIsoWeek } from "../analytics.ts";
+import { startOfIsoWeek } from "../analytics.js";
 import type { getSql } from "./db.js";
 
 const MAX_GEMINI_REPORT_ATTEMPTS = 6;
