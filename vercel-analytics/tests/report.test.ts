@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateWeeklyBrief } from "../src/server/report.ts";
+import { reportFailure } from "../src/server/report-errors.ts";
 
 const reportData: Parameters<typeof generateWeeklyBrief>[2] = {
   weekStart: "2026-11-23",
@@ -82,4 +83,76 @@ test("does not hide non-quota Gemini errors by switching keys", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("tries fallback Gemini models after a transient server error", async () => {
+  const originalFetch = globalThis.fetch;
+  const attempts: string[] = [];
+  globalThis.fetch = async (input) => {
+    const model = new URL(String(input)).pathname.split("/models/")[1].split(":")[0];
+    attempts.push(model);
+    if (model === "gemini-3.8-flash") {
+      return new Response('{"error":{"status":"UNAVAILABLE"}}', { status: 503 });
+    }
+    return successResponse();
+  };
+
+  try {
+    const brief = await generateWeeklyBrief(
+      ["primary-key"],
+      ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
+      reportData,
+    );
+
+    assert.equal(brief.executive_summary, "Two registration questions were asked.");
+    assert.deepEqual(attempts, ["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not call Gemini or fabricate a weekly report when there is no data", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts += 1;
+    return successResponse();
+  };
+
+  try {
+    await assert.rejects(
+      generateWeeklyBrief(
+        ["primary-key"],
+        ["gemini-3.8-flash"],
+        {
+          ...reportData,
+          totals: { total_questions: 0, unique_students: 0, open_questions: 0 },
+          groups: [],
+          topics: [],
+          hourly: [],
+          unanswered: [],
+        },
+      ),
+      (error: unknown) => error instanceof Error && error.name === "NoReportDataError",
+    );
+    assert.equal(attempts, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("returns actionable report errors for missing data and Gemini outages", () => {
+  const noData = reportFailure(
+    Object.assign(new Error("No report data"), { name: "NoReportDataError" }),
+    "Unexpected failure",
+  );
+  assert.equal(noData.status, 409);
+  assert.match(noData.message, /No student questions were recorded/);
+
+  const unavailable = reportFailure(
+    Object.assign(new Error("Gemini failed"), { name: "GeminiUnavailableError" }),
+    "Unexpected failure",
+  );
+  assert.equal(unavailable.status, 503);
+  assert.match(unavailable.message, /temporarily unavailable or its quota is exhausted/);
 });
