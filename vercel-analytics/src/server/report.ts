@@ -35,14 +35,27 @@ export async function collectWeeklyData(sql: ReportSql, now: Date) {
   const nextWeek = new Date(weekEnd);
   nextWeek.setUTCDate(nextWeek.getUTCDate() + 1);
 
-  const [totals, groups, topics, hourly, unanswered] = await Promise.all([
-    sql`
-      SELECT COUNT(*)::int AS total_questions,
-             COUNT(DISTINCT COALESCE(student_id, 'anonymous:' || id::text))::int AS unique_students,
-             COUNT(*) FILTER (WHERE is_answered = FALSE OR is_flagged = TRUE)::int AS open_questions
-      FROM student_questions
-      WHERE created_at >= ${weekStart.toISOString()} AND created_at < ${nextWeek.toISOString()}
-    `,
+  const [totals] = await sql`
+    SELECT COUNT(*)::int AS total_questions,
+           COUNT(DISTINCT COALESCE(student_id, 'anonymous:' || id::text))::int AS unique_students,
+           COUNT(*) FILTER (WHERE is_answered = FALSE OR is_flagged = TRUE)::int AS open_questions
+    FROM student_questions
+    WHERE created_at >= ${weekStart.toISOString()} AND created_at < ${nextWeek.toISOString()}
+  `;
+  const reportTotals = totals ?? { total_questions: 0, unique_students: 0, open_questions: 0 };
+  if (Number(reportTotals.total_questions ?? 0) === 0) {
+    return {
+      weekStart: weekStart.toISOString().slice(0, 10),
+      weekEnd: weekEnd.toISOString().slice(0, 10),
+      totals: reportTotals,
+      groups: [],
+      topics: [],
+      hourly: [],
+      unanswered: [],
+    };
+  }
+
+  const [groups, topics, hourly, unanswered] = await Promise.all([
     sql`
       SELECT question_group, MIN(question_text) AS representative_question,
              COUNT(*)::int AS ask_count
@@ -75,7 +88,7 @@ export async function collectWeeklyData(sql: ReportSql, now: Date) {
   return {
     weekStart: weekStart.toISOString().slice(0, 10),
     weekEnd: weekEnd.toISOString().slice(0, 10),
-    totals: totals[0] ?? { total_questions: 0, unique_students: 0, open_questions: 0 },
+    totals: reportTotals,
     groups,
     topics,
     hourly,

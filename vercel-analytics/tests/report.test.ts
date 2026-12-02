@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { generateWeeklyBrief } from "../src/server/report.ts";
+import { collectWeeklyData, generateWeeklyBrief } from "../src/server/report.ts";
 import { reportFailure } from "../src/server/report-errors.ts";
+import type { getSql } from "../src/server/db.js";
 
 const reportData: Parameters<typeof generateWeeklyBrief>[2] = {
   weekStart: "2026-11-23",
@@ -16,6 +17,20 @@ const reportData: Parameters<typeof generateWeeklyBrief>[2] = {
   hourly: [{ day_of_week: 1, hour_of_day: 9, count: 2 }],
   unanswered: [{ question_text: "How do I register?", topic_category: "Registration" }],
 };
+
+test("skips detail queries when the reporting week has no questions", async () => {
+  let queryCount = 0;
+  const sql = (async (_strings: TemplateStringsArray, ..._values: unknown[]) => {
+    queryCount += 1;
+    return [{ total_questions: 0, unique_students: 0, open_questions: 0 }];
+  }) as ReturnType<typeof getSql>;
+
+  const data = await collectWeeklyData(sql, new Date("2026-12-02T00:00:00.000Z"));
+
+  assert.equal(queryCount, 1);
+  assert.equal(data.totals.total_questions, 0);
+  assert.deepEqual(data.groups, []);
+});
 
 function successResponse() {
   return new Response(JSON.stringify({
