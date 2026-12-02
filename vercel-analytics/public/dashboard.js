@@ -72,16 +72,12 @@
     });
     if (!response.ok) {
       const body = await response.text();
-      let message = "";
+      const bodyText = body.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+      let message = bodyText;
       try {
         const payload = JSON.parse(body);
         if (typeof payload?.error === "string") message = payload.error;
-      } catch {
-        const contentType = response.headers.get("content-type") || "";
-        if (!contentType.includes("text/html")) {
-          message = body.replace(/\s+/g, " ").trim().slice(0, 240);
-        }
-      }
+      } catch {}
       const error = new Error(message || `Request failed (${response.status})`);
       error.status = response.status;
       throw error;

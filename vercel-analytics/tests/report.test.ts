@@ -111,6 +111,34 @@ test("tries fallback Gemini models after a transient server error", async () => 
   }
 });
 
+test("keeps Gemini retries within the report function time budget", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  let now = 0;
+  let attempts = 0;
+  Date.now = () => now;
+  globalThis.fetch = async () => {
+    attempts += 1;
+    now += 6_000;
+    return new Response('{"error":{"status":"UNAVAILABLE"}}', { status: 503 });
+  };
+
+  try {
+    await assert.rejects(
+      generateWeeklyBrief(
+        ["primary-key"],
+        ["model-a", "model-b", "model-c", "model-d"],
+        reportData,
+      ),
+      (error: unknown) => error instanceof Error && error.name === "GeminiUnavailableError",
+    );
+    assert.equal(attempts, 3);
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("does not call Gemini or fabricate a weekly report when there is no data", async () => {
   const originalFetch = globalThis.fetch;
   let attempts = 0;

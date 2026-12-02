@@ -1,9 +1,10 @@
 import { startOfIsoWeek } from "../analytics.js";
 import type { getSql } from "./db.js";
 
-const MAX_GEMINI_REPORT_ATTEMPTS = 6;
-const GEMINI_REPORT_BUDGET_MS = 24_000;
-const GEMINI_REQUEST_TIMEOUT_MS = 8_000;
+const MAX_GEMINI_REPORT_ATTEMPTS = 4;
+// Leave time under Vercel's 30-second limit to persist and return the report.
+const GEMINI_REPORT_BUDGET_MS = 18_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 5_000;
 
 export type WeeklyBrief = {
   executive_summary: string;
