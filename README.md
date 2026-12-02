@@ -54,6 +54,7 @@ Enter the Telegram verification code and 2FA password only in your local PowerSh
 - `telegram_client/humanizer.py`: coalesces bursts of messages and sends a typing action before replies.
 - `core/llm_client.py`: async OpenAI and Google GenAI adapters for chat completion and multilingual embeddings.
 - `core/rag_engine.py`: persistent `company_knowledge` and `chat_style_examples` Chroma collections. Knowledge is chunked and embedded; style examples are never treated as factual evidence.
+- On startup, `.txt` and `.md` files in `knowledge_base_ready/` are idempotently synced into the knowledge collection, including updates when a source file changes.
 - `core/anti_hallucination.py`: strict system prompt, retrieval similarity gate, citation validation, language selection, and localized escalation response.
 - `database/db.py`: SQLite conversation log, paused-chat state, escalations, and learning feedback.
 - `admin_panel/`: authenticated dashboard and API for knowledge editing/uploads, escalations, draft approvals, and AI resume controls.

@@ -83,6 +83,13 @@ async def run() -> None:
 
     llm = LLMClient(settings)
     rag = RAGEngine(settings.chroma_path, llm)
+    synced_sources = await rag.sync_knowledge_directory(
+        Path(__file__).parent / "knowledge_base_ready"
+    )
+    logger.info(
+        "Starter knowledge base synchronized; %s source(s) added or updated",
+        synced_sources,
+    )
     persona = load_persona(Path(__file__).parent / "config" / "persona.yaml")
 
     responder = AntiHallucination(

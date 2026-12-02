@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -7,6 +8,8 @@ from typing import Any
 import chromadb
 
 from core.llm_client import LLMClient
+
+logger = logging.getLogger(__name__)
 
 
 class RAGEngine:
@@ -77,6 +80,54 @@ class RAGEngine:
         if stale_ids:
             await asyncio.to_thread(self.knowledge.delete, ids=stale_ids)
         return source_id
+
+    async def sync_knowledge_directory(self, directory: Path) -> int:
+        if not directory.is_dir():
+            raise FileNotFoundError(f"Knowledge directory does not exist: {directory}")
+
+        files = sorted(
+            path
+            for path in directory.iterdir()
+            if path.is_file() and path.suffix.lower() in {".txt", ".md"}
+        )
+        if not files:
+            raise ValueError(f"No .txt or .md knowledge files found in {directory}")
+
+        updated_count = 0
+        for path in files:
+            content = path.read_text(encoding="utf-8-sig").strip()
+            if not content:
+                logger.warning("Skipping empty starter knowledge file: %s", path.name)
+                continue
+
+            title = path.stem
+            source_id = f"starter:{path.name}"
+            chunks = self._chunks(content)
+            existing = await asyncio.to_thread(
+                self.knowledge.get,
+                where={"source_id": source_id},
+                include=["documents", "metadatas"],
+            )
+            current = sorted(
+                zip(
+                    existing["ids"],
+                    existing["documents"] or [],
+                    existing["metadatas"] or [],
+                ),
+                key=lambda item: int(item[0].rsplit(":", 1)[-1]),
+            )
+            current_chunks = [document for _, document, _ in current]
+            same_title = all(
+                (metadata or {}).get("title") == title
+                for _, _, metadata in current
+            )
+            if current_chunks == chunks and same_title:
+                continue
+
+            await self.add_knowledge(title, content, source_id=source_id)
+            updated_count += 1
+
+        return updated_count
 
     async def delete_knowledge(self, source_id: str) -> None:
         await asyncio.to_thread(self.knowledge.delete, where={"source_id": source_id})
