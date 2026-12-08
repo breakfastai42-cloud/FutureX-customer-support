@@ -10,8 +10,16 @@ class LearningPipeline:
         self.database = database
         self.rag = rag
 
-    async def log_message(self, chat_id: int, direction: str, message: str) -> None:
-        await self.database.log_message(chat_id, direction, message)
+    async def log_message(self, chat_id: int, direction: str, message: str) -> int:
+        return await self.database.log_message(chat_id, direction, message)
+
+    async def record_incoming_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        message: str,
+    ) -> int | None:
+        return await self.database.record_incoming_message(chat_id, message_id, message)
 
     async def record_human_outgoing(
         self,

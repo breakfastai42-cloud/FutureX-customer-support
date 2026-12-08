@@ -132,30 +132,57 @@ class RAGEngine:
     async def delete_knowledge(self, source_id: str) -> None:
         await asyncio.to_thread(self.knowledge.delete, where={"source_id": source_id})
 
-    async def retrieve(self, question: str, limit: int) -> list[dict[str, Any]]:
+    async def retrieve(
+        self,
+        question: str,
+        limit: int,
+        query_variants: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         count = await asyncio.to_thread(self.knowledge.count)
         if not count:
             return []
-        query_embedding = await self.llm.embed([question], task_type="RETRIEVAL_QUERY")
+        queries = list(dict.fromkeys(
+            query.strip()
+            for query in [question, *(query_variants or [])]
+            if query.strip()
+        ))
+        query_embeddings = await self.llm.embed(
+            queries,
+            task_type="RETRIEVAL_QUERY",
+        )
         result = await asyncio.to_thread(
             self.knowledge.query,
-            query_embeddings=query_embedding,
+            query_embeddings=query_embeddings,
             n_results=min(limit, count),
             include=["documents", "metadatas", "distances"],
         )
-        documents = result["documents"][0] if result["documents"] else []
-        metadatas = result["metadatas"][0] if result["metadatas"] else []
-        distances = result["distances"][0] if result["distances"] else []
-        ids = result["ids"][0] if result["ids"] else []
-        return [
-            {
-                "id": item_id,
-                "text": document,
-                "title": (metadata or {}).get("title", ""),
-                "similarity": 1.0 - float(distance),
-            }
-            for item_id, document, metadata, distance in zip(ids, documents, metadatas, distances)
-        ]
+        matches: dict[str, dict[str, Any]] = {}
+        for ids, documents, metadatas, distances in zip(
+            result["ids"] or [],
+            result["documents"] or [],
+            result["metadatas"] or [],
+            result["distances"] or [],
+        ):
+            for item_id, document, metadata, distance in zip(
+                ids,
+                documents,
+                metadatas,
+                distances,
+            ):
+                similarity = 1.0 - float(distance)
+                previous = matches.get(item_id)
+                if previous is None or similarity > previous["similarity"]:
+                    matches[item_id] = {
+                        "id": item_id,
+                        "text": document,
+                        "title": (metadata or {}).get("title", ""),
+                        "similarity": similarity,
+                    }
+        return sorted(
+            matches.values(),
+            key=lambda item: item["similarity"],
+            reverse=True,
+        )[:limit]
 
     async def retrieve_style(self, question: str, limit: int = 2) -> list[str]:
         count = await asyncio.to_thread(self.style.count)

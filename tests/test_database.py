@@ -56,6 +56,47 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(feedback), 1)
         self.assertEqual(feedback[0]["answer"], "Verified human answer")
 
+    async def test_duplicate_telegram_message_is_recorded_only_once(self) -> None:
+        first_id = await self.database.record_incoming_message(
+            321,
+            9876,
+            "Memezgeb felge neber",
+        )
+
+        duplicate_id = await self.database.record_incoming_message(
+            321,
+            9876,
+            "Memezgeb felge neber",
+        )
+
+        self.assertIsNotNone(first_id)
+        self.assertIsNone(duplicate_id)
+        messages = await self.database.get_recent_messages(321)
+        self.assertEqual(len(messages), 1)
+
+    async def test_recent_context_is_bounded_before_current_debounced_turn(self) -> None:
+        await self.database.record_incoming_message(321, 1, "Memezgeb felge neber")
+        await self.database.log_message(321, "outgoing", "Send the receipt to support.")
+        current_turn_id = await self.database.record_incoming_message(
+            321,
+            2,
+            "Eshi mn ladrg ahun",
+        )
+
+        history = await self.database.get_recent_messages(
+            321,
+            before_id=current_turn_id,
+            limit=8,
+        )
+
+        self.assertEqual(
+            [(message["direction"], message["message"]) for message in history],
+            [
+                ("incoming", "Memezgeb felge neber"),
+                ("outgoing", "Send the receipt to support."),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

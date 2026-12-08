@@ -23,7 +23,7 @@ class MessageDebouncer:
 
     def __init__(self, delay_seconds: float) -> None:
         self.delay_seconds = delay_seconds
-        self._messages: dict[int, list[str]] = {}
+        self._messages: dict[int, list[tuple[str, int]]] = {}
         self._tasks: dict[int, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
 
@@ -31,10 +31,11 @@ class MessageDebouncer:
         self,
         chat_id: int,
         message: str,
-        callback: Callable[[int, str], Awaitable[None]],
+        conversation_id: int,
+        callback: Callable[[int, str, int], Awaitable[None]],
     ) -> None:
         async with self._lock:
-            self._messages.setdefault(chat_id, []).append(message)
+            self._messages.setdefault(chat_id, []).append((message, conversation_id))
             task = self._tasks.get(chat_id)
             if task is not None:
                 task.cancel()
@@ -45,7 +46,7 @@ class MessageDebouncer:
     async def _flush_after_delay(
         self,
         chat_id: int,
-        callback: Callable[[int, str], Awaitable[None]],
+        callback: Callable[[int, str, int], Awaitable[None]],
     ) -> None:
         try:
             await asyncio.sleep(self.delay_seconds)
@@ -53,8 +54,8 @@ class MessageDebouncer:
                 messages = self._messages.pop(chat_id, [])
                 self._tasks.pop(chat_id, None)
             if messages:
-                combined = "\n".join(messages)
-                await callback(chat_id, combined)
+                combined = "\n".join(message for message, _ in messages)
+                await callback(chat_id, combined, messages[0][1])
         except asyncio.CancelledError:
             return
 

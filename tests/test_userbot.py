@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -55,12 +56,14 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         )
         bot.database = SimpleNamespace(is_paused=AsyncMock(return_value=False))
         bot.learning = SimpleNamespace(
+            record_incoming_message=AsyncMock(return_value=88),
             log_message=AsyncMock(),
         )
         bot.debouncer = SimpleNamespace(add=AsyncMock())
         event = SimpleNamespace(
             is_private=True,
             chat_id=123,
+            id=456,
             raw_text="Hello",
             get_input_chat=AsyncMock(return_value=peer),
         )
@@ -69,12 +72,121 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(bot._chat_entities[123], peer)
         bot.client.send_read_acknowledge.assert_awaited_once_with(peer)
+        bot.learning.record_incoming_message.assert_awaited_once_with(123, 456, "Hello")
+        bot.debouncer.add.assert_awaited_once_with(123, "Hello", 88, bot.process_message)
 
         with patch("telegram_client.userbot.simulate_typing", new_callable=AsyncMock) as typing:
             await bot._send_ai(123, "Hello!")
 
         typing.assert_awaited_once_with(bot.client, peer, "Hello!")
         bot.client.send_message.assert_awaited_once_with(peer, "Hello!")
+
+    async def test_duplicate_incoming_event_is_not_enqueued_twice(self) -> None:
+        from telethon.tl.types import InputPeerUser
+
+        peer = InputPeerUser(user_id=123, access_hash=456)
+        bot = UserBot.__new__(UserBot)
+        bot._chat_entities = {}
+        bot._get_own_id = AsyncMock(return_value=999)
+        bot.client = SimpleNamespace(send_read_acknowledge=AsyncMock())
+        bot.database = SimpleNamespace(is_paused=AsyncMock(return_value=False))
+        bot.learning = SimpleNamespace(
+            record_incoming_message=AsyncMock(side_effect=[88, None]),
+        )
+        bot.debouncer = SimpleNamespace(add=AsyncMock())
+        event = SimpleNamespace(
+            is_private=True,
+            chat_id=123,
+            id=456,
+            raw_text="Hello",
+            get_input_chat=AsyncMock(return_value=peer),
+        )
+
+        await bot.on_incoming(event)
+        await bot.on_incoming(event)
+
+        bot.debouncer.add.assert_awaited_once()
+        self.assertEqual(bot.learning.record_incoming_message.await_count, 2)
+
+    async def test_slow_processing_is_serialized_per_chat(self) -> None:
+        bot = UserBot.__new__(UserBot)
+        bot._chat_processing_locks = {}
+        bot.settings = SimpleNamespace(approval_required=False)
+        bot.database = SimpleNamespace(
+            is_paused=AsyncMock(return_value=False),
+            has_outgoing_message=AsyncMock(return_value=False),
+            get_recent_messages=AsyncMock(return_value=[]),
+        )
+        active = 0
+        maximum_active = 0
+
+        async def answer(question: str, **kwargs: object) -> SimpleNamespace:
+            nonlocal active, maximum_active
+            active += 1
+            maximum_active = max(maximum_active, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return SimpleNamespace(
+                answer=f"Answer to {question}",
+                escalate=False,
+                language="en",
+            )
+
+        bot.responder = SimpleNamespace(answer=answer)
+        bot._send_ai = AsyncMock()
+        bot._track_question = AsyncMock()
+
+        await asyncio.gather(
+            bot.process_message(123, "first", 10),
+            bot.process_message(123, "second", 11),
+        )
+
+        self.assertEqual(maximum_active, 1)
+        self.assertEqual(bot._send_ai.await_count, 2)
+        self.assertEqual(bot.database.get_recent_messages.await_count, 2)
+
+    async def test_human_takeover_during_llm_call_discards_ai_reply(self) -> None:
+        bot = UserBot.__new__(UserBot)
+        bot._chat_processing_locks = {}
+        bot.settings = SimpleNamespace(approval_required=False)
+        bot.database = SimpleNamespace(
+            is_paused=AsyncMock(side_effect=[False, True]),
+            has_outgoing_message=AsyncMock(return_value=False),
+            get_recent_messages=AsyncMock(return_value=[]),
+        )
+        bot.responder = SimpleNamespace(
+            answer=AsyncMock(
+                return_value=SimpleNamespace(
+                    answer="Grounded answer",
+                    escalate=False,
+                    language="en",
+                )
+            )
+        )
+        bot._send_ai = AsyncMock()
+        bot._track_question = AsyncMock()
+
+        await bot.process_message(123, "Question", 10)
+
+        bot._send_ai.assert_not_awaited()
+        bot._track_question.assert_not_awaited()
+
+    async def test_human_takeover_during_typing_prevents_send(self) -> None:
+        from unittest.mock import patch
+
+        bot = UserBot.__new__(UserBot)
+        bot._chat_entities = {}
+        bot._managed_outgoing = {}
+        bot.client = SimpleNamespace(send_message=AsyncMock())
+        bot.database = SimpleNamespace(is_paused=AsyncMock(return_value=True))
+        bot.learning = SimpleNamespace(log_message=AsyncMock())
+
+        with patch("telegram_client.userbot.simulate_typing", new_callable=AsyncMock):
+            sent = await bot._send_ai(123, "Grounded answer", skip_if_paused=True)
+
+        self.assertFalse(sent)
+        bot.client.send_message.assert_not_awaited()
+        bot.learning.log_message.assert_not_awaited()
 
 
 if __name__ == "__main__":

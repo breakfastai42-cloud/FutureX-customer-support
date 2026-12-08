@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -9,6 +11,19 @@ if TYPE_CHECKING:
     from config.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_error_message(error: Exception, api_keys: Sequence[tuple[int, str]]) -> str:
+    message = str(error)
+    for _, key in api_keys:
+        if key:
+            message = message.replace(key, "[REDACTED]")
+    message = re.sub(
+        r"(?i)(x-goog-api-key|api[_ -]?key|authorization)\s*[:=]\s*['\"]?[^\s,;'\"]+",
+        r"\1=[REDACTED]",
+        message,
+    )
+    return " ".join(message.split())[:300] or "No error message"
 
 
 def _is_quota_exhausted(error: Exception) -> bool:
@@ -42,6 +57,10 @@ def _is_transient_server_error(error: Exception) -> bool:
     )
 
 
+def _is_timeout(error: Exception) -> bool:
+    return isinstance(error, TimeoutError) or "TIMED OUT" in str(error).upper()
+
+
 class LLMClient:
     """Small async adapter for OpenAI and Google GenAI text and embedding APIs."""
 
@@ -57,7 +76,11 @@ class LLMClient:
             key = self.settings.openai_api_key.get_secret_value()
             if not key:
                 raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
-            self._openai = AsyncOpenAI(api_key=key)
+            self._openai = AsyncOpenAI(
+                api_key=key,
+                timeout=self.settings.llm_request_timeout_seconds,
+                max_retries=0,
+            )
         return self._openai
 
     def _google_api_keys(self) -> list[tuple[int, str]]:
@@ -77,8 +100,15 @@ class LLMClient:
     def _get_google(self, slot: int, key: str) -> Any:
         if slot not in self._google_clients:
             from google import genai
+            from google.genai import types
 
-            self._google_clients[slot] = genai.Client(api_key=key)
+            self._google_clients[slot] = genai.Client(
+                api_key=key,
+                http_options=types.HttpOptions(
+                    timeout=round(self.settings.llm_request_timeout_seconds * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
         return self._google_clients[slot]
 
     async def _with_google_fallback(
@@ -96,11 +126,28 @@ class LLMClient:
         if not models:
             raise RuntimeError(f"No Google models are configured for {operation_name}")
 
-        last_error: Exception | None = None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.settings.llm_fallback_budget_seconds
+        budget_exhausted = False
         for model_index, model in enumerate(models):
             for slot, key in api_keys:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    logger.warning(
+                        "Google %s fallback budget exhausted before model %s and key slot %s",
+                        operation_name,
+                        model,
+                        slot,
+                    )
+                    budget_exhausted = True
+                    break
+                request_timeout = min(
+                    self.settings.llm_request_timeout_seconds,
+                    remaining,
+                )
                 try:
-                    result = await operation(self._get_google(slot, key), model)
+                    async with asyncio.timeout(request_timeout):
+                        result = await operation(self._get_google(slot, key), model)
                     if model_index > 0 or slot != api_keys[0][0]:
                         logger.info(
                             "Google %s succeeded with fallback model %s and key slot %s",
@@ -110,23 +157,33 @@ class LLMClient:
                         )
                     return result
                 except Exception as exc:
-                    if not (
+                    retryable = (
                         _is_quota_exhausted(exc)
                         or _is_model_unavailable(exc)
                         or _is_transient_server_error(exc)
-                    ):
-                        raise
-                    last_error = exc
-                    logger.warning(
-                        "Google %s failed for key slot %s and model %s; trying a fallback",
-                        operation_name,
-                        slot,
-                        model,
+                        or _is_timeout(exc)
                     )
+                    detail = "Request timed out" if _is_timeout(exc) else _safe_error_message(exc, api_keys)
+                    logger.warning(
+                        "Google %s failed for model %s and key slot %s (%s: %s)%s",
+                        operation_name,
+                        model,
+                        slot,
+                        type(exc).__name__,
+                        detail,
+                        "; trying a fallback" if retryable else "",
+                    )
+                    if not retryable:
+                        raise RuntimeError(
+                            f"Google {operation_name} failed for model {model} and "
+                            f"key slot {slot} ({type(exc).__name__}: {detail})"
+                        ) from None
+            if budget_exhausted:
+                break
 
         raise RuntimeError(
             f"Google {operation_name} exhausted configured API keys and models"
-        ) from last_error
+        ) from None
 
     def _google_chat_models(self) -> list[str]:
         configured = [

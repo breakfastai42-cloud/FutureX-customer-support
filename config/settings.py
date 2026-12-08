@@ -41,11 +41,13 @@ class Settings(BaseSettings):
     google_api_key3: SecretStr = SecretStr("")
     google_api_key4: SecretStr = SecretStr("")
     google_api_key5: SecretStr = SecretStr("")
-    google_chat_model: str = "gemini-3.8-flash"
+    google_chat_model: str = "gemini-3.6-flash"
     google_chat_fallback_models: str = (
-        "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview"
+        "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview"
     )
     google_embedding_model: str = "gemini-embedding-001"
+    llm_request_timeout_seconds: float = Field(default=8.0, ge=1, le=60)
+    llm_fallback_budget_seconds: float = Field(default=24.0, ge=1, le=120)
 
     # ── Local persistence ────────────────────────────────────────────────────
     database_path: Path = Path("data/customer_service.sqlite3")

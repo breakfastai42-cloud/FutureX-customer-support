@@ -47,11 +47,15 @@ services:
       - key: LLM_PROVIDER
         value: google
       - key: GOOGLE_CHAT_MODEL
-        value: gemini-3.8-flash
+        value: gemini-3.6-flash
       - key: GOOGLE_CHAT_FALLBACK_MODELS
-        value: gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview
+        value: gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview
       - key: GOOGLE_EMBEDDING_MODEL
         value: gemini-embedding-001
+      - key: LLM_REQUEST_TIMEOUT_SECONDS
+        value: "8"
+      - key: LLM_FALLBACK_BUDGET_SECONDS
+        value: "24"
       - key: ADMIN_USERNAME
         value: admin
       - key: ADMIN_HOST

@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 
 from config.settings import Settings
@@ -55,6 +56,15 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
         answer = await client._with_google_fallback(
             generate, client._google_chat_models(), "chat completion"
         )
+        self.assertEqual(answer, "key-1:gemini-fallback")
+        self.assertEqual(
+            calls,
+            [
+                (1, "gemini-primary"),
+                (2, "gemini-primary"),
+                (1, "gemini-fallback"),
+            ],
+        )
 
     async def test_tries_fallback_model_after_service_unavailable(self) -> None:
         client = self.create_client()
@@ -80,26 +90,65 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-        self.assertEqual(answer, "key-1:gemini-fallback")
-        self.assertEqual(
-            calls,
-            [
-                (1, "gemini-primary"),
-                (2, "gemini-primary"),
-                (1, "gemini-fallback"),
-            ],
+    async def test_timed_out_model_falls_back_without_waiting_for_sdk_retries(self) -> None:
+        client = self.create_client()
+        client.settings.llm_request_timeout_seconds = 0.02
+        client.settings.llm_fallback_budget_seconds = 0.1
+        calls: list[str] = []
+
+        async def generate(api_client: dict[str, object], model: str) -> str:
+            calls.append(model)
+            if model == "gemini-primary":
+                await asyncio.sleep(0.1)
+            return f"success:{model}"
+
+        answer = await client._with_google_fallback(
+            generate,
+            ["gemini-primary", "gemini-fallback"],
+            "chat completion",
         )
+
+        self.assertEqual(answer, "success:gemini-fallback")
+        self.assertEqual(calls, ["gemini-primary", "gemini-fallback"])
+
+    async def test_fallback_logs_safe_error_details_without_logging_api_keys(self) -> None:
+        client = self.create_client()
+
+        class SafeServiceUnavailable(Exception):
+            code = 503
+
+        async def generate(api_client: dict[str, object], model: str) -> str:
+            if model == "gemini-primary":
+                raise SafeServiceUnavailable("503 UNAVAILABLE api_key=key-1")
+            return "success"
+
+        with self.assertLogs("core.llm_client", level="WARNING") as captured:
+            result = await client._with_google_fallback(
+                generate,
+                ["gemini-primary", "gemini-fallback"],
+                "chat completion",
+            )
+
+        log_output = "\n".join(captured.output)
+        self.assertEqual(result, "success")
+        self.assertIn("SafeServiceUnavailable", log_output)
+        self.assertIn("UNAVAILABLE", log_output)
+        self.assertIn("[REDACTED]", log_output)
+        self.assertNotIn("key-1", log_output)
 
     async def test_non_quota_errors_are_not_hidden_by_fallback(self) -> None:
         client = self.create_client()
 
         async def generate(api_client: dict[str, object], model: str) -> str:
-            raise RuntimeError("invalid request")
+            raise RuntimeError("invalid request api_key=key-1")
 
-        with self.assertRaisesRegex(RuntimeError, "invalid request"):
-            await client._with_google_fallback(
-                generate, ["gemini-primary", "gemini-fallback"], "chat completion"
-            )
+        with self.assertLogs("core.llm_client", level="WARNING") as captured:
+            with self.assertRaisesRegex(RuntimeError, "invalid request") as raised:
+                await client._with_google_fallback(
+                    generate, ["gemini-primary", "gemini-fallback"], "chat completion"
+                )
+        self.assertNotIn("key-1", str(raised.exception))
+        self.assertNotIn("key-1", "\n".join(captured.output))
 
 
 if __name__ == "__main__":

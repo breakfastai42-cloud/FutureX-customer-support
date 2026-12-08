@@ -28,6 +28,12 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_conversations_chat_time
                     ON conversations(chat_id, created_at);
+                CREATE TABLE IF NOT EXISTS incoming_message_receipts (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
+                );
                 CREATE TABLE IF NOT EXISTS paused_chats (
                     chat_id INTEGER PRIMARY KEY,
                     reason TEXT NOT NULL,
@@ -59,13 +65,71 @@ class Database:
             )
             await db.commit()
 
-    async def log_message(self, chat_id: int, direction: str, message: str) -> None:
+    async def log_message(self, chat_id: int, direction: str, message: str) -> int:
         async with aiosqlite.connect(self.path) as db:
-            await db.execute(
+            cursor = await db.execute(
                 "INSERT INTO conversations(chat_id, direction, message, created_at) VALUES (?, ?, ?, ?)",
                 (chat_id, direction, message, utc_now().isoformat()),
             )
             await db.commit()
+            return int(cursor.lastrowid or 0)
+
+    async def record_incoming_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        message: str,
+    ) -> int | None:
+        now = utc_now().isoformat()
+        async with aiosqlite.connect(self.path) as db:
+            receipt = await db.execute(
+                """
+                INSERT OR IGNORE INTO incoming_message_receipts(chat_id, message_id, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (chat_id, message_id, now),
+            )
+            if receipt.rowcount == 0:
+                return None
+            cursor = await db.execute(
+                """
+                INSERT INTO conversations(chat_id, direction, message, created_at)
+                VALUES (?, 'incoming', ?, ?)
+                """,
+                (chat_id, message, now),
+            )
+            await db.commit()
+            return int(cursor.lastrowid or 0)
+
+    async def get_recent_messages(
+        self,
+        chat_id: int,
+        *,
+        before_id: int | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, str]]:
+        async with aiosqlite.connect(self.path) as db:
+            db.row_factory = aiosqlite.Row
+            if before_id is None:
+                cursor = await db.execute(
+                    """
+                    SELECT direction, message, created_at FROM conversations
+                    WHERE chat_id=?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (chat_id, limit),
+                )
+            else:
+                cursor = await db.execute(
+                    """
+                    SELECT direction, message, created_at FROM conversations
+                    WHERE chat_id=? AND id<?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (chat_id, before_id, limit),
+                )
+            rows = await cursor.fetchall()
+            return [dict(row) for row in reversed(rows)]
 
     async def has_outgoing_message(self, chat_id: int) -> bool:
         async with aiosqlite.connect(self.path) as db:

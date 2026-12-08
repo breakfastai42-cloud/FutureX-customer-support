@@ -44,6 +44,13 @@ class RAGEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entries[0]["title"], "Updated returns")
         stored = rag.knowledge.get(where={"source_id": source_id}, include=["documents"])
         self.assertEqual(len(stored["ids"]), 1)
+        self.assertTrue(
+            await rag.retrieve(
+                "return policy",
+                3,
+                query_variants=["customer asks about returning an item"],
+            )
+        )
 
         await rag.add_style_example("How can I return this?", "I’d be glad to help with that.")
         self.assertTrue(await rag.retrieve_style("return this"))

@@ -11,16 +11,17 @@ Behavior:
    chat for the configured cooldown
  - Approval mode (optional): staff must approve drafts before they are sent
 """
-import logging
-import random
+import asyncio
 import hashlib
 import hmac
+import logging
+import random
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from telethon import TelegramClient, events, hints
 import httpx
+from telethon import TelegramClient, events, hints
 
 from config.settings import Settings
 from core.anti_hallucination import AntiHallucination
@@ -49,6 +50,7 @@ class UserBot:
         self.persona = persona
         self.debouncer = MessageDebouncer(settings.debounce_seconds)
         self._chat_entities: dict[int, hints.EntityLike] = {}
+        self._chat_processing_locks: dict[int, asyncio.Lock] = {}
         self._managed_outgoing: dict[tuple[int, str], datetime] = {}
         self._analytics_http = (
             httpx.AsyncClient(timeout=5.0)
@@ -100,8 +102,19 @@ class UserBot:
             logger.error("Could not resolve Telegram input entity for chat %s", chat_id)
             return
         self._chat_entities[chat_id] = input_chat
+        conversation_id = await self.learning.record_incoming_message(
+            chat_id,
+            event.id,
+            text,
+        )
+        if conversation_id is None:
+            logger.info(
+                "Ignoring duplicate Telegram message %s from chat %s",
+                event.id,
+                chat_id,
+            )
+            return
         logger.info("Received customer message event for chat %s", chat_id)
-        await self.learning.log_message(chat_id, "incoming", text)
 
         # Mark as read immediately (looks natural)
         try:
@@ -114,13 +127,35 @@ class UserBot:
             return
 
         # Debounce: wait for the user to finish typing multiple messages
-        await self.debouncer.add(chat_id, text, self.process_message)
+        await self.debouncer.add(
+            chat_id,
+            text,
+            conversation_id,
+            self.process_message,
+        )
 
     # ─────────────────────────────────────────────────────────────
     # Core processing
     # ─────────────────────────────────────────────────────────────
 
-    async def process_message(self, chat_id: int, question: str) -> None:
+    async def process_message(
+        self,
+        chat_id: int,
+        question: str,
+        history_before_id: int | None = None,
+    ) -> None:
+        lock = self._chat_processing_locks.get(chat_id)
+        if lock is None:
+            lock = self._chat_processing_locks[chat_id] = asyncio.Lock()
+        async with lock:
+            await self._process_message_locked(chat_id, question, history_before_id)
+
+    async def _process_message_locked(
+        self,
+        chat_id: int,
+        question: str,
+        history_before_id: int | None,
+    ) -> None:
         """
         Decide what to do with the batched customer message.
 
@@ -133,10 +168,25 @@ class UserBot:
 
         try:
             opening = not await self.database.has_outgoing_message(chat_id)
+            conversation_history = await self.database.get_recent_messages(
+                chat_id,
+                before_id=history_before_id,
+                limit=8,
+            )
 
             try:
-                decision = await self.responder.answer(question, opening=opening)
+                decision = await self.responder.answer(
+                    question,
+                    opening=opening,
+                    conversation_history=conversation_history,
+                )
             except Exception:
+                if await self.database.is_paused(chat_id):
+                    logger.info(
+                        "Discarding failed AI result for chat %s after human takeover",
+                        chat_id,
+                    )
+                    return
                 logger.exception("LLM/RAG service failed for chat %s", chat_id)
                 await self._track_question(chat_id, question, is_answered=False, is_flagged=True)
                 await self._report_unknown(
@@ -146,6 +196,13 @@ class UserBot:
                     holding_message=self.responder.fallback(
                         self.responder.language_for(question)
                     ),
+                )
+                return
+
+            if await self.database.is_paused(chat_id):
+                logger.info(
+                    "Discarding AI result for chat %s after human takeover",
+                    chat_id,
                 )
                 return
 
@@ -176,7 +233,13 @@ class UserBot:
                 return
 
             # Fully automated — send the reply
-            await self._send_ai(chat_id, decision.answer)
+            sent = await self._send_ai(
+                chat_id,
+                decision.answer,
+                skip_if_paused=True,
+            )
+            if not sent:
+                return
             await self._track_question(
                 chat_id,
                 question,
@@ -196,15 +259,28 @@ class UserBot:
     # Sending helpers
     # ─────────────────────────────────────────────────────────────
 
-    async def _send_ai(self, chat_id: int, text: str) -> None:
+    async def _send_ai(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        skip_if_paused: bool = False,
+    ) -> bool:
         """Send an AI-generated reply, simulating realistic human typing."""
         chat = self._chat_entities.get(chat_id, chat_id)
         await simulate_typing(self.client, chat, text)
+        if skip_if_paused and await self.database.is_paused(chat_id):
+            logger.info(
+                "Discarding AI reply to chat %s after human takeover during typing",
+                chat_id,
+            )
+            return False
         marker = (chat_id, text)
         self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
         await self.client.send_message(chat, text)
         await self.learning.log_message(chat_id, "outgoing", text)
         logger.info("Telegram reply sent to chat %s", chat_id)
+        return True
 
     async def send_staff_reply(self, chat_id: int, text: str) -> None:
         """Send a staff-approved reply from the admin dashboard."""

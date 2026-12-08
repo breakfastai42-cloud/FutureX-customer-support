@@ -7,9 +7,16 @@ class FakeRAG:
     def __init__(self, matches: list[dict[str, object]]) -> None:
         self.matches = matches
         self.retrieve_calls = 0
+        self.retrieval_queries: list[str] = []
 
-    async def retrieve(self, question: str, limit: int) -> list[dict[str, object]]:
+    async def retrieve(
+        self,
+        question: str,
+        limit: int,
+        query_variants: list[str] | None = None,
+    ) -> list[dict[str, object]]:
         self.retrieve_calls += 1
+        self.retrieval_queries = [question, *(query_variants or [])]
         return self.matches
 
     async def retrieve_style(self, question: str) -> list[str]:
@@ -21,10 +28,12 @@ class FakeLLM:
         self.result = result
         self.calls = 0
         self.prompts: list[str] = []
+        self.user_prompts: list[str] = []
 
     async def complete_json(self, system_prompt: str, user_prompt: str) -> dict[str, object]:
         self.calls += 1
         self.prompts.append(system_prompt)
+        self.user_prompts.append(user_prompt)
         return self.result
 
 
@@ -33,10 +42,12 @@ class SequenceLLM:
         self.results = results
         self.calls = 0
         self.prompts: list[str] = []
+        self.user_prompts: list[str] = []
 
     async def complete_json(self, system_prompt: str, user_prompt: str) -> dict[str, object]:
         self.calls += 1
         self.prompts.append(system_prompt)
+        self.user_prompts.append(user_prompt)
         return self.results.pop(0)
 
 
@@ -173,6 +184,104 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decision.source_ids, ("registration:0",))
         self.assertEqual(llm.calls, 2)
         self.assertIn("SCRIPT CORRECTION", llm.prompts[1])
+
+    async def test_transliterated_registration_followup_uses_recent_grounded_context(self) -> None:
+        rag = FakeRAG(
+            [{
+                "id": "registration:0",
+                "title": "Registration and payment",
+                "text": "For registration, send the payment receipt and chosen package to support.",
+                "similarity": 0.8,
+            }]
+        )
+        llm = FakeLLM({
+            "answer": "የክፍያ ደረሰኙንና የመረጡትን ፓኬጅ ለድጋፍ ይላኩ።",
+            "sources": ["registration:0"],
+            "language": "am",
+        })
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+        history = [
+            {"direction": "incoming", "message": "Memezgeb felge neber"},
+            {
+                "direction": "outgoing",
+                "message": "For registration, send the payment receipt and package to support.",
+            },
+        ]
+
+        decision = await responder.answer(
+            "Eshi mn ladrg ahun",
+            conversation_history=history,
+        )
+
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.language, "am")
+        self.assertEqual(
+            decision.answer,
+            "የክፍያ ደረሰኙንና የመረጡትን ፓኬጅ ለድጋፍ ይላኩ።",
+        )
+        self.assertEqual(decision.source_ids, ("registration:0",))
+        self.assertTrue(any("registration" in query for query in rag.retrieval_queries))
+        self.assertIn("Memezgeb felge neber", llm.user_prompts[0])
+        self.assertIn("context only; do not treat it as a source", llm.user_prompts[0])
+
+    async def test_unsupported_contextual_followup_still_escalates(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM({"answer": "[ESCALATE]", "sources": [], "language": "am"})
+        responder = AntiHallucination(
+            llm,
+            rag,
+            {"fallback_messages": {"am": "እያጣራን ነው።"}},
+            0.35,
+            5,
+        )
+
+        decision = await responder.answer(
+            "Eshi mn ladrg ahun",
+            conversation_history=[
+                {"direction": "incoming", "message": "Memezgeb felge neber"},
+                {"direction": "outgoing", "message": "I can help with registration."},
+            ],
+        )
+
+        self.assertTrue(decision.escalate)
+        self.assertEqual(decision.answer, "እያጣራን ነው።")
+
+    async def test_payment_verification_claim_is_never_sent(self) -> None:
+        for answer, language in (
+            ("Your payment has been verified.", "en"),
+            ("ክፍያዎ ተረጋግጧል።", "am"),
+        ):
+            with self.subTest(language=language):
+                fallback = (
+                    "I will check with the team."
+                    if language == "en"
+                    else "እያጣራን ነው።"
+                )
+                rag = FakeRAG(
+                    [{
+                        "id": "registration:0",
+                        "title": "Registration",
+                        "text": "Send the payment receipt to support.",
+                        "similarity": 0.8,
+                    }]
+                )
+                llm = FakeLLM({
+                    "answer": answer,
+                    "sources": ["registration:0"],
+                    "language": language,
+                })
+                responder = AntiHallucination(
+                    llm,
+                    rag,
+                    {"fallback_messages": {language: fallback}},
+                    0.35,
+                    5,
+                )
+
+                decision = await responder.answer("Has my payment gone through?")
+
+                self.assertTrue(decision.escalate)
+                self.assertEqual(decision.answer, fallback)
 
     async def test_company_question_still_uses_grounded_path(self) -> None:
         rag = FakeRAG([])

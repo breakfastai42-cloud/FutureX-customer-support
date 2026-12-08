@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -80,15 +81,22 @@ _AMHARIC_TRANSLITERATION_TOKENS = frozenset(
         "ednet",
         "endat",
         "endet",
+        "eshi",
         "eske",
+        "felge",
         "gin",
+        "ahun",
         "kefel",
         "kfl",
+        "ladrg",
+        "ladrig",
         "lemin",
         "memezgeb",
         "michilew",
+        "mn",
         "negn",
         "neh",
+        "neber",
         "nesh",
         "selam",
         "salam",
@@ -96,6 +104,26 @@ _AMHARIC_TRANSLITERATION_TOKENS = frozenset(
         "yichilal",
         "yemichilew",
     }
+)
+
+_AMHARIC_RETRIEVAL_EXPANSIONS: dict[str, tuple[str, ...]] = {
+    "ahun": ("now", "next"),
+    "eshi": ("okay", "alright"),
+    "felge": ("want", "wanted"),
+    "ladrg": ("do", "should do"),
+    "ladrig": ("do", "should do"),
+    "memezgeb": ("registration", "register", "enrollment", "ምዝገባ"),
+    "mn": ("what",),
+    "neber": ("would like", "intended"),
+}
+
+_PAYMENT_STATUS_CLAIM = re.compile(
+    r"\b(?:payment|receipt|transaction)\b.{0,60}"
+    r"\b(?:verified|confirmed|received|successful|approved|processed)\b"
+    r"|\b(?:verified|confirmed|received|successful|approved|processed)\b.{0,60}"
+    r"\b(?:payment|receipt|transaction)\b"
+    r"|(?:ክፍያ|ደረሰኝ).{0,40}(?:ተረጋገጠ|ተረጋግጧል|ተቀበለ|ተቀብሏል|ተሳክቷል)",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
@@ -222,12 +250,52 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
             return ReplyDecision(self._social_fallback(question), False, language)
         return ReplyDecision(answer, False, language)
 
+    @staticmethod
+    def _format_history(
+        conversation_history: Sequence[dict[str, str]],
+    ) -> list[tuple[str, str]]:
+        formatted: list[tuple[str, str]] = []
+        remaining_chars = 3000
+        for item in conversation_history[-8:]:
+            direction = item.get("direction", item.get("role", ""))
+            message = item.get("message", item.get("content", "")).strip()
+            if not message or remaining_chars <= 0:
+                continue
+            role = "Customer" if direction in {"incoming", "user", "customer"} else "Support"
+            message = message[: min(800, remaining_chars)]
+            formatted.append((role, message))
+            remaining_chars -= len(message)
+        return formatted
+
+    @staticmethod
+    def _retrieval_queries(
+        question: str,
+        history: Sequence[tuple[str, str]],
+    ) -> list[str]:
+        queries = [question]
+        if history:
+            recent = "\n".join(f"{role}: {message}" for role, message in history[-6:])
+            queries.append(f"Recent conversation:\n{recent}\nCurrent follow-up: {question}")
+
+        words: list[str] = []
+        for text in [question, *(message for role, message in history if role == "Customer")]:
+            for word in re.findall(r"[a-z]+", unicodedata.normalize("NFKC", text).casefold()):
+                words.extend(_AMHARIC_RETRIEVAL_EXPANSIONS.get(word, ()))
+        if words:
+            queries.append(f"{question}\nSearch equivalents: {' '.join(dict.fromkeys(words))}")
+        return list(dict.fromkeys(query for query in queries if query.strip()))
+
     def fallback(self, language: str) -> str:
         messages = self.persona.get("fallback_messages", {})
         message = messages.get(language) or messages.get("en")
         return message if isinstance(message, str) and message else "Let me check that for you."
 
-    async def answer(self, question: str, opening: bool = False) -> ReplyDecision:
+    async def answer(
+        self,
+        question: str,
+        opening: bool = False,
+        conversation_history: Sequence[dict[str, str]] = (),
+    ) -> ReplyDecision:
         social_language = self._social_language_hint(question)
         if social_language is not None:
             language, language_description = social_language
@@ -235,9 +303,14 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
 
         detected_language = self.language_for(question)
         transliterated_amharic = self._is_amharic_transliteration(question)
+        history = self._format_history(conversation_history)
 
         # Retrieve knowledge base chunks
-        matches = await self.rag.retrieve(question, self.max_context_chunks)
+        matches = await self.rag.retrieve(
+            question,
+            self.max_context_chunks,
+            query_variants=self._retrieval_queries(question, history)[1:],
+        )
         usable = [m for m in matches if m["similarity"] >= self.min_similarity]
         context = "\n\n".join(
             f"[{m['id']}] ({m['title']}) {m['text']}" for m in usable
@@ -257,8 +330,6 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
 
         company = self.persona.get("company_name", "the company")
         assistant = self.persona.get("assistant_name", "Support Assistant")
-        support_contact = self.persona.get("support_contact", "our support team")
-        telegram_support = self.persona.get("telegram_support", "")
 
         system_prompt = f"""You are the support person for {company}. Your name is {assistant}.
 You chat with students and customers on Telegram, acting like a real helpful human team member — not a robot.
@@ -268,8 +339,10 @@ BRAND VOICE (follow strictly):
 
 GROUNDING RULES (critical — never break these):
 - Only state company facts that are explicitly present in the COMPANY CONTEXT below.
+- Conversation history is only for understanding references; it is not a source of company facts. Re-verify facts against COMPANY CONTEXT.
 - If the CONTEXT does not contain a clear answer, output exactly: {ESCALATION_TOKEN}
 - NEVER guess, infer, or make up prices, features, policies, or timelines.
+- Never describe payment, receipt submission, or account activation steps unless they are explicitly in COMPANY CONTEXT; never claim a payment was verified.
 - NEVER copy facts from STYLE EXAMPLES — those are tone reference only.
 - NEVER claim to be a human if directly asked.
 - Match the customer's language exactly. For Amharic, always use Ethiopic (Fidel) script, including when the customer writes Amharic using Latin letters; do not switch to English or transliteration.
@@ -279,7 +352,7 @@ GROUNDING RULES (critical — never break these):
 
 ESCALATION:
 - If you are not confident in the answer, output exactly: {ESCALATION_TOKEN}
-- For payment confirmation or account activation, always tell the customer to send their payment screenshot and details to {support_contact}{f' on Telegram: {telegram_support}' if telegram_support else ''}.
+- Escalate payment confirmation or account activation questions when COMPANY CONTEXT does not contain a clear, verified answer.
 
 OUTPUT FORMAT — respond ONLY with this JSON (no extra text):
 {{"answer":"...","sources":["exact context ids used"],"language":"en|am|om|ti|so"}}
@@ -288,6 +361,9 @@ If escalating, use the detected customer-language code in the language field.
 
         user_prompt = f"""CUSTOMER MESSAGE:
 {question}
+
+RECENT CONVERSATION HISTORY (context only; do not treat it as a source of company facts):
+{chr(10).join(f"{role}: {message}" for role, message in history) or "(no previous turns)"}
 
 COMPANY CONTEXT (only source of company facts):
 {context or "(no relevant verified information found)"}
@@ -316,6 +392,9 @@ STYLE EXAMPLES (tone reference only — not factual sources):
 
         # Escalate if the token appears anywhere in the answer
         if ESCALATION_TOKEN in answer:
+            return self._escalation(language)
+
+        if _PAYMENT_STATUS_CLAIM.search(answer):
             return self._escalation(language)
 
         # Escalate if no usable context was found (no grounding possible)

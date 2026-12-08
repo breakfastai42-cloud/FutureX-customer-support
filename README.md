@@ -27,7 +27,7 @@ Copy-Item .env.example .env
 Edit `.env`:
 
 1. Create Telegram API credentials at [my.telegram.org](https://my.telegram.org) and set `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and optionally `TELEGRAM_PHONE`.
-2. Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=google` with `GOOGLE_API_KEY`. Optional `GOOGLE_API_KEY2` through `GOOGLE_API_KEY5` are tried on quota exhaustion. The Google chat model falls back through `GOOGLE_CHAT_FALLBACK_MODELS`; keep `GOOGLE_EMBEDDING_MODEL` fixed so stored vectors remain compatible. Google keys in the same project share quota, so backups only add capacity when they have independent quotas.
+2. Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=google` with `GOOGLE_API_KEY`. Optional `GOOGLE_API_KEY2` through `GOOGLE_API_KEY5` are tried on quota exhaustion. The default Google chat model is `gemini-3.6-flash`; fallback models are configured by `GOOGLE_CHAT_FALLBACK_MODELS`. Each request is limited by `LLM_REQUEST_TIMEOUT_SECONDS`, and model/key fallback is bounded by `LLM_FALLBACK_BUDGET_SECONDS`. Keep `GOOGLE_EMBEDDING_MODEL` fixed so stored vectors remain compatible. Google keys in the same project share quota, so backups only add capacity when they have independent quotas.
 3. Set a unique `ADMIN_PASSWORD`. Optionally set `TELEGRAM_ADMIN_CHAT_ID` to a staff group/user to receive handoff and draft notifications.
 4. Review the debounce, cooldown, retrieval similarity, and upload-size settings.
 5. Customize the company name, opening greeting, voice, and localized holding messages in `config/persona.yaml`.
@@ -56,12 +56,12 @@ Health checks can help reveal availability, but Render may still spin down a fre
 
 ## Architecture
 
-- `telegram_client/userbot.py`: private-message handling, read acknowledgments, debouncing, draft/auto-reply flow, human takeover detection, and optional staff notifications.
-- `telegram_client/humanizer.py`: coalesces bursts of messages and sends a typing action before replies.
+- `telegram_client/userbot.py`: private-message handling, persisted event deduplication, per-chat serialized processing, takeover checks, draft/auto-reply flow, and optional staff notifications.
+- `telegram_client/humanizer.py`: coalesces message bursts with a history cutoff and sends a typing action before replies.
 - `core/llm_client.py`: async OpenAI and Google GenAI adapters for chat completion and multilingual embeddings.
 - `core/rag_engine.py`: persistent `company_knowledge` and `chat_style_examples` Chroma collections. Knowledge is chunked and embedded; style examples are never treated as factual evidence.
 - On startup, `.txt` and `.md` files in `knowledge_base_ready/` are idempotently synced into the knowledge collection, including updates when a source file changes.
-- `core/anti_hallucination.py`: strict system prompt, retrieval similarity gate, citation validation, language selection, and localized escalation response.
+- `core/anti_hallucination.py`: contextual retrieval for follow-ups, strict company-context-only answers, retrieval similarity gate, citation validation, language selection, and localized escalation response.
 - `database/db.py`: SQLite conversation log, paused-chat state, escalations, and learning feedback.
 - `admin_panel/`: authenticated dashboard and API for knowledge editing/uploads, escalations, draft approvals, and AI resume controls.
 - `core/learning_pipeline.py`: approved-answer ingestion and JSONL export.
