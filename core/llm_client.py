@@ -12,6 +12,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_MIN_GOOGLE_ATTEMPT_TIMEOUT_SECONDS = 10.0
+_GOOGLE_THINKING_LEVELS = {
+    "gemini-3.6-flash": "MINIMAL",
+    "gemini-3.5-flash-lite": "MINIMAL",
+    "gemini-3.1-flash-lite": "MINIMAL",
+    "gemini-3-flash-preview": "MINIMAL",
+    "gemini-4-hydrogen": "LOW",
+}
+
 
 def _safe_error_message(error: Exception, api_keys: Sequence[tuple[int, str]]) -> str:
     message = str(error)
@@ -111,6 +120,26 @@ class LLMClient:
             )
         return self._google_clients[slot]
 
+    @staticmethod
+    def _google_thinking_config(types: Any, model: str) -> Any | None:
+        level_name = _GOOGLE_THINKING_LEVELS.get(model.casefold())
+        if level_name is None:
+            return None
+
+        config_fields = getattr(types.GenerateContentConfig, "model_fields", None)
+        if config_fields is None:
+            config_fields = getattr(types.GenerateContentConfig, "__fields__", {})
+        thinking_levels = getattr(types, "ThinkingLevel", None)
+        thinking_config_type = getattr(types, "ThinkingConfig", None)
+        thinking_level = getattr(thinking_levels, level_name, None)
+        if (
+            "thinking_config" not in config_fields
+            or thinking_config_type is None
+            or thinking_level is None
+        ):
+            return None
+        return thinking_config_type(thinking_level=thinking_level)
+
     async def _with_google_fallback(
         self,
         operation: Callable[[Any, str], Awaitable[Any]],
@@ -132,7 +161,7 @@ class LLMClient:
         for model_index, model in enumerate(models):
             for slot, key in api_keys:
                 remaining = deadline - loop.time()
-                if remaining <= 0:
+                if remaining < _MIN_GOOGLE_ATTEMPT_TIMEOUT_SECONDS:
                     logger.warning(
                         "Google %s fallback budget exhausted before model %s and key slot %s",
                         operation_name,
@@ -207,13 +236,16 @@ class LLMClient:
         else:
             from google.genai import types
 
-            config = types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=0.1,
-                response_mime_type="application/json",
-            )
-
             async def generate(client: Any, model: str) -> Any:
+                config_options: dict[str, Any] = {
+                    "system_instruction": system_prompt,
+                    "temperature": 0.1,
+                    "response_mime_type": "application/json",
+                }
+                thinking_config = self._google_thinking_config(types, model)
+                if thinking_config is not None:
+                    config_options["thinking_config"] = thinking_config
+                config = types.GenerateContentConfig(**config_options)
                 response = await client.aio.models.generate_content(
                     model=model,
                     contents=user_prompt,

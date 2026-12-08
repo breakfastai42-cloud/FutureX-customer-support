@@ -1,5 +1,6 @@
-import asyncio
 import unittest
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from config.settings import Settings
@@ -13,6 +14,10 @@ class QuotaExceeded(Exception):
 
 class ServiceUnavailable(Exception):
     code = 503
+
+
+class DeadlineExceeded(Exception):
+    code = 504
 
 
 class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
@@ -37,7 +42,8 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         options = google_client.call_args.kwargs["http_options"]
         self.assertGreaterEqual(options.timeout, 10_000)
-        self.assertEqual(options.timeout, 35_000)
+        self.assertLessEqual(options.timeout, 25_000)
+        self.assertEqual(options.timeout, 20_000)
         self.assertEqual(options.retry_options.attempts, 1)
 
     def test_openai_sdk_timeout_and_retries_are_bounded(self) -> None:
@@ -50,8 +56,71 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             openai_client.call_args.kwargs,
-            {"api_key": "openai-key", "timeout": 35.0, "max_retries": 0},
+            {"api_key": "openai-key", "timeout": 20.0, "max_retries": 0},
         )
+
+    def test_default_google_models_include_fast_fallbacks(self) -> None:
+        client = LLMClient(
+            Settings(_env_file=None, llm_provider="google", google_api_key="key-1")
+        )
+
+        self.assertEqual(
+            client._google_chat_models(),
+            [
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-4-hydrogen",
+            ],
+        )
+        self.assertEqual(client.settings.llm_fallback_budget_seconds, 75.0)
+
+    async def test_supported_chat_models_use_low_thinking_levels(self) -> None:
+        from google.genai import types
+
+        models = (
+            ("gemini-3.6-flash", "MINIMAL"),
+            ("gemini-3.5-flash-lite", "MINIMAL"),
+            ("gemini-3.1-flash-lite", "MINIMAL"),
+            ("gemini-3-flash-preview", "MINIMAL"),
+            ("gemini-4-hydrogen", "LOW"),
+            ("custom-model", None),
+        )
+        for model, level_name in models:
+            with self.subTest(model=model):
+                client = self.create_client()
+                client.settings.google_chat_model = model
+                client.settings.google_chat_fallback_models = ""
+                configs = []
+
+                class FakeModels:
+                    async def generate_content(
+                        self,
+                        *,
+                        model: str,
+                        contents: str,
+                        config: object,
+                    ) -> SimpleNamespace:
+                        configs.append(config)
+                        return SimpleNamespace(text='{"answer":"ok"}')
+
+                fake_client = SimpleNamespace(
+                    aio=SimpleNamespace(models=FakeModels())
+                )
+                client._get_google = lambda slot, key: fake_client
+
+                result = await client.complete_json("system", "question")
+
+                self.assertEqual(result, {"answer": "ok"})
+                thinking_config = configs[0].thinking_config
+                if level_name is None:
+                    self.assertIsNone(thinking_config)
+                else:
+                    self.assertEqual(
+                        thinking_config.thinking_level,
+                        getattr(types.ThinkingLevel, level_name),
+                    )
 
     async def test_quota_exhaustion_tries_next_configured_key_first(self) -> None:
         client = self.create_client()
@@ -117,27 +186,108 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_timed_out_model_falls_back_without_waiting_for_sdk_retries(self) -> None:
+    async def test_budget_reaches_preview_after_slow_timeouts(self) -> None:
         client = self.create_client()
-        client.settings.llm_request_timeout_seconds = 0.02
-        client.settings.llm_fallback_budget_seconds = 0.1
         client.settings.google_api_key2 = SecretStr("")
+        client.settings.google_chat_model = "gemini-3.6-flash"
+        client.settings.google_chat_fallback_models = (
+            "gemini-3.5-flash-lite,gemini-3.1-flash-lite,"
+            "gemini-3-flash-preview,gemini-4-hydrogen"
+        )
         calls: list[str] = []
+        timeouts: list[float] = []
+
+        class FakeLoop:
+            now = 100.0
+
+            def time(self) -> float:
+                return self.now
+
+        loop = FakeLoop()
+
+        @asynccontextmanager
+        async def record_timeout(seconds: float):
+            timeouts.append(seconds)
+            yield
 
         async def generate(api_client: dict[str, object], model: str) -> str:
             calls.append(model)
-            if model == "gemini-primary":
-                await asyncio.sleep(0.1)
+            if model == "gemini-3.6-flash":
+                loop.now += 20
+                raise DeadlineExceeded("504 DEADLINE_EXCEEDED")
+            if model == "gemini-3.5-flash-lite":
+                loop.now += 1.1
+                raise ServiceUnavailable("503 UNAVAILABLE")
+            if model == "gemini-3.1-flash-lite":
+                loop.now += 20
+                raise TimeoutError("simulated attempt timeout")
             return f"success:{model}"
 
-        answer = await client._with_google_fallback(
-            generate,
-            ["gemini-primary", "gemini-fallback"],
-            "chat completion",
+        fake_asyncio = SimpleNamespace(
+            get_running_loop=lambda: loop,
+            timeout=record_timeout,
         )
+        with patch("core.llm_client.asyncio", fake_asyncio):
+            answer = await client._with_google_fallback(
+                generate,
+                client._google_chat_models(),
+                "chat completion",
+            )
 
-        self.assertEqual(answer, "success:gemini-fallback")
-        self.assertEqual(calls, ["gemini-primary", "gemini-fallback"])
+        self.assertEqual(answer, "success:gemini-3-flash-preview")
+        self.assertEqual(
+            calls,
+            [
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3-flash-preview",
+            ],
+        )
+        self.assertEqual(len(timeouts), 4)
+        for timeout in timeouts:
+            self.assertGreaterEqual(timeout, 10)
+            self.assertLessEqual(timeout, 25)
+
+    async def test_fallback_does_not_start_an_attempt_with_under_ten_seconds_left(self) -> None:
+        client = self.create_client()
+        client.settings.google_api_key2 = SecretStr("")
+        client.settings.llm_fallback_budget_seconds = 29
+        calls: list[str] = []
+        timeouts: list[float] = []
+
+        class FakeLoop:
+            now = 100.0
+
+            def time(self) -> float:
+                return self.now
+
+        loop = FakeLoop()
+
+        @asynccontextmanager
+        async def record_timeout(seconds: float):
+            timeouts.append(seconds)
+            yield
+
+        async def generate(api_client: dict[str, object], model: str) -> str:
+            calls.append(model)
+            loop.now += 20
+            raise DeadlineExceeded("504 DEADLINE_EXCEEDED")
+
+        fake_asyncio = SimpleNamespace(
+            get_running_loop=lambda: loop,
+            timeout=record_timeout,
+        )
+        with patch("core.llm_client.asyncio", fake_asyncio):
+            with self.assertRaisesRegex(RuntimeError, "exhausted"):
+                await client._with_google_fallback(
+                    generate,
+                    ["gemini-primary", "gemini-fallback"],
+                    "chat completion",
+                )
+
+        self.assertEqual(calls, ["gemini-primary"])
+        self.assertEqual(timeouts, [20])
 
     async def test_fallback_logs_safe_error_details_without_logging_api_keys(self) -> None:
         client = self.create_client()
