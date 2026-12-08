@@ -18,6 +18,7 @@ class ServiceUnavailable(Exception):
 class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
     def create_client(self) -> LLMClient:
         settings = Settings(
+            _env_file=None,
             llm_provider="google",
             google_api_key="key-1",
             google_api_key2="key-2",
@@ -35,7 +36,8 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
             client._get_google(1, "key-1")
 
         options = google_client.call_args.kwargs["http_options"]
-        self.assertEqual(options.timeout, 8000)
+        self.assertGreaterEqual(options.timeout, 10_000)
+        self.assertEqual(options.timeout, 35_000)
         self.assertEqual(options.retry_options.attempts, 1)
 
     def test_openai_sdk_timeout_and_retries_are_bounded(self) -> None:
@@ -48,7 +50,7 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             openai_client.call_args.kwargs,
-            {"api_key": "openai-key", "timeout": 8.0, "max_retries": 0},
+            {"api_key": "openai-key", "timeout": 35.0, "max_retries": 0},
         )
 
     async def test_quota_exhaustion_tries_next_configured_key_first(self) -> None:

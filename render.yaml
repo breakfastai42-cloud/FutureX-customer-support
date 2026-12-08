@@ -53,9 +53,9 @@ services:
       - key: GOOGLE_EMBEDDING_MODEL
         value: gemini-embedding-001
       - key: LLM_REQUEST_TIMEOUT_SECONDS
-        value: "8"
+        value: "35"
       - key: LLM_FALLBACK_BUDGET_SECONDS
-        value: "24"
+        value: "45"
       - key: ADMIN_USERNAME
         value: admin
       - key: ADMIN_HOST

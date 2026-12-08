@@ -46,8 +46,8 @@ class Settings(BaseSettings):
         "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview"
     )
     google_embedding_model: str = "gemini-embedding-001"
-    llm_request_timeout_seconds: float = Field(default=8.0, ge=1, le=60)
-    llm_fallback_budget_seconds: float = Field(default=24.0, ge=1, le=120)
+    llm_request_timeout_seconds: float = Field(default=35.0, ge=10, le=60)
+    llm_fallback_budget_seconds: float = Field(default=45.0, ge=1, le=120)
 
     # ── Local persistence ────────────────────────────────────────────────────
     database_path: Path = Path("data/customer_service.sqlite3")
