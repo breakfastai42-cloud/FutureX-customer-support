@@ -1,8 +1,10 @@
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from config.settings import Settings
 from core.llm_client import LLMClient
+from pydantic import SecretStr
 
 
 class QuotaExceeded(Exception):
@@ -25,6 +27,29 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
         client = LLMClient(settings)
         client._get_google = lambda slot, key: {"slot": slot, "key": key}
         return client
+
+    def test_google_sdk_timeout_and_retries_are_bounded(self) -> None:
+        client = LLMClient(self.create_client().settings)
+
+        with patch("google.genai.Client") as google_client:
+            client._get_google(1, "key-1")
+
+        options = google_client.call_args.kwargs["http_options"]
+        self.assertEqual(options.timeout, 8000)
+        self.assertEqual(options.retry_options.attempts, 1)
+
+    def test_openai_sdk_timeout_and_retries_are_bounded(self) -> None:
+        client = self.create_client()
+        client.settings.llm_provider = "openai"
+        client.settings.openai_api_key = SecretStr("openai-key")
+
+        with patch("openai.AsyncOpenAI") as openai_client:
+            client._get_openai()
+
+        self.assertEqual(
+            openai_client.call_args.kwargs,
+            {"api_key": "openai-key", "timeout": 8.0, "max_retries": 0},
+        )
 
     async def test_quota_exhaustion_tries_next_configured_key_first(self) -> None:
         client = self.create_client()
@@ -94,6 +119,7 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
         client = self.create_client()
         client.settings.llm_request_timeout_seconds = 0.02
         client.settings.llm_fallback_budget_seconds = 0.1
+        client.settings.google_api_key2 = SecretStr("")
         calls: list[str] = []
 
         async def generate(api_client: dict[str, object], model: str) -> str:
