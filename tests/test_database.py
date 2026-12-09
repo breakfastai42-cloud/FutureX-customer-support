@@ -24,10 +24,38 @@ class FakePostgresConnection:
         self.executed: list[str] = []
         self.fetches: list[str] = []
         self.next_id = 1
+        self.knowledge_sources: dict[str, dict[str, str]] = {}
+        self.style_examples: dict[str, dict[str, str]] = {}
+        self.metadata: dict[str, str] = {}
 
     async def execute(self, query: str, *args: object) -> str:
         self.executed.append(query)
-        if query.startswith("INSERT OR IGNORE"):
+        normalized = query.strip().casefold()
+        if normalized.startswith("insert into knowledge_sources"):
+            source_id, title, content, updated_at = args
+            self.knowledge_sources[str(source_id)] = {
+                "source_id": str(source_id),
+                "title": str(title),
+                "content": str(content),
+                "updated_at": str(updated_at),
+            }
+            return "INSERT 0 1"
+        if normalized.startswith("delete from knowledge_sources"):
+            self.knowledge_sources.pop(str(args[0]), None)
+            return "DELETE 1"
+        if normalized.startswith("insert into chat_style_examples"):
+            example_id, document, created_at = args
+            self.style_examples[str(example_id)] = {
+                "id": str(example_id),
+                "document": str(document),
+                "created_at": str(created_at),
+            }
+            return "INSERT 0 1"
+        if normalized.startswith("insert into rag_store_metadata"):
+            key, value = args
+            self.metadata[str(key)] = str(value)
+            return "INSERT 0 1"
+        if normalized.startswith("INSERT OR IGNORE".casefold()):
             return "INSERT 0 1"
         return "UPDATE 0"
 
@@ -39,6 +67,20 @@ class FakePostgresConnection:
 
     async def fetch(self, query: str, *args: object) -> list[dict[str, str]]:
         self.fetches.append(query)
+        normalized = query.casefold()
+        if "from knowledge_sources" in normalized:
+            return [
+                {key: value for key, value in source.items() if key != "updated_at"}
+                for source in self.knowledge_sources.values()
+            ]
+        if "from chat_style_examples" in normalized:
+            return [
+                {"id": item["id"], "document": item["document"]}
+                for item in self.style_examples.values()
+            ]
+        if "from rag_store_metadata" in normalized:
+            value = self.metadata.get(str(args[0]))
+            return [{"value": value}] if value is not None else []
         return [{"direction": "incoming", "message": "Eshi mn ladrg ahun"}]
 
     def transaction(self) -> FakePostgresTransaction:
@@ -206,6 +248,46 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             settings = Settings(_env_file=None)
 
         self.assertEqual(settings.database_url.get_secret_value(), database_url)
+
+    async def test_knowledge_and_style_rows_use_postgres_backend(self) -> None:
+        pool = FakePostgresPool()
+
+        async def create_pool(**kwargs: object) -> FakePostgresPool:
+            return pool
+
+        fake_asyncpg = types.ModuleType("asyncpg")
+        fake_asyncpg.create_pool = create_pool  # type: ignore[attr-defined]
+        with patch.dict(sys.modules, {"asyncpg": fake_asyncpg}):
+            database = Database(Path("unused.sqlite3"), "postgresql://user:secret@db.example/test")
+            await database.initialize()
+            await database.save_knowledge_source(
+                "custom-faq",
+                "Registration",
+                "Verified registration instructions.",
+            )
+            await database.save_style_examples(
+                [("example-1", "Customer: Hi\nAgent: Hello.")],
+            )
+            await database.set_rag_store_metadata("chroma_to_relational_v1", "complete")
+
+            knowledge = await database.list_knowledge_sources()
+            styles = await database.list_style_examples()
+            marker = await database.get_rag_store_metadata("chroma_to_relational_v1")
+            await database.close()
+
+        self.assertEqual(
+            knowledge,
+            [{
+                "source_id": "custom-faq",
+                "title": "Registration",
+                "content": "Verified registration instructions.",
+            }],
+        )
+        self.assertEqual(
+            styles,
+            [{"id": "example-1", "document": "Customer: Hi\nAgent: Hello."}],
+        )
+        self.assertEqual(marker, "complete")
 
 
 if __name__ == "__main__":

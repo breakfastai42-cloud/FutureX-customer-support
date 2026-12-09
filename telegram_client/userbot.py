@@ -480,6 +480,10 @@ class UserBot:
                 },
             )
             result.raise_for_status()
+            logger.info(
+                "Student analytics ingestion succeeded status=%d",
+                result.status_code,
+            )
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "Student analytics ingestion failed status=%d",
@@ -514,6 +518,10 @@ class UserBot:
                 json={"student_id": student_id, "answer_summary": answer[:5_000]},
             )
             result.raise_for_status()
+            logger.info(
+                "Student analytics resolution succeeded status=%d",
+                result.status_code,
+            )
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "Student analytics resolution failed status=%d",

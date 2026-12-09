@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from core.rag_engine import RAGEngine
+from database.db import Database
 
 
 class FakeLLM:
@@ -11,6 +12,42 @@ class FakeLLM:
 
 
 class RAGEngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_persistent_store_migrates_local_chroma_and_restores_after_restart(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            database = Database(root / "state.sqlite3")
+            await database.initialize()
+            llm = FakeLLM()
+
+            legacy_rag = RAGEngine(root / "legacy-chroma", llm)
+            await legacy_rag.add_knowledge(
+                "Uploaded FAQ",
+                "The verified registration process starts in the student portal.",
+                source_id="uploaded-faq",
+            )
+            await legacy_rag.add_style_example(
+                "Can you help me register?",
+                "Of course, I can guide you through the verified steps.",
+            )
+            legacy_rag.database = database
+
+            migrated = await legacy_rag.sync_persistent_data()
+            self.assertEqual(migrated["migrated_local_data"], 2)
+
+            restarted_rag = RAGEngine(root / "fresh-chroma", llm, database=database)
+            restored = await restarted_rag.sync_persistent_data()
+
+            self.assertEqual(restored["knowledge_sources"], 1)
+            self.assertEqual(restored["style_examples"], 1)
+            entries = await restarted_rag.list_knowledge()
+            self.assertEqual(entries[0]["id"], "uploaded-faq")
+            self.assertIn("student portal", entries[0]["content"])
+            self.assertTrue(await restarted_rag.retrieve_style("help me register"))
+
+            await restarted_rag.delete_knowledge("uploaded-faq")
+            self.assertEqual(await database.list_knowledge_sources(), [])
+            await database.close()
+
     async def test_sync_knowledge_directory_is_idempotent_and_updates_changed_files(self) -> None:
         rag = RAGEngine(None, FakeLLM())
         with TemporaryDirectory() as temp_dir:

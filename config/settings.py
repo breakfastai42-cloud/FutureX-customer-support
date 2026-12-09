@@ -39,9 +39,9 @@ class Settings(BaseSettings):
     google_api_key3: SecretStr = SecretStr("")
     google_api_key4: SecretStr = SecretStr("")
     google_api_key5: SecretStr = SecretStr("")
-    google_chat_model: str = "gemini-3.6-flash"
+    google_chat_model: str = "gemini-3.5-flash-lite"
     google_chat_fallback_models: str = (
-        "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-4-hydrogen"
+        "gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-4-hydrogen,gemini-3.6-flash"
     )
     google_embedding_model: str = "gemini-embedding-001"
     llm_request_timeout_seconds: float = Field(default=20.0, ge=10, le=25)

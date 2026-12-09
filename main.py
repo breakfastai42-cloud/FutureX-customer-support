@@ -87,7 +87,15 @@ async def run() -> None:
     )
 
     llm = LLMClient(settings)
-    rag = RAGEngine(settings.chroma_path, llm)
+    rag = RAGEngine(settings.chroma_path, llm, database=database)
+    restored_data = await rag.sync_persistent_data()
+    logger.info(
+        "Durable RAG data synced to Chroma: knowledge_sources=%d style_examples=%d "
+        "migrated_local_records=%d",
+        restored_data["knowledge_sources"],
+        restored_data["style_examples"],
+        restored_data["migrated_local_data"],
+    )
     synced_sources = await rag.sync_knowledge_directory(
         Path(__file__).parent / "knowledge_base_ready"
     )

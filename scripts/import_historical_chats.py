@@ -9,6 +9,7 @@ from typing import Any
 from config.settings import get_settings
 from core.llm_client import LLMClient
 from core.rag_engine import RAGEngine
+from database.db import Database
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +50,17 @@ async def import_file(args: argparse.Namespace) -> None:
         raise ValueError("No usable customer/agent question-answer pairs were found")
     settings = get_settings()
     llm = LLMClient(settings)
+    database_url = settings.database_url.get_secret_value().strip() or None
+    database = Database(settings.database_path, database_url)
+    await database.initialize()
     try:
-        rag = RAGEngine(settings.chroma_path, llm)
+        rag = RAGEngine(settings.chroma_path, llm, database=database)
+        await rag.sync_persistent_data()
         count = await rag.add_style_examples(examples)
         logger.info("Imported %s historical chat examples into chat_style_examples", count)
     finally:
         await llm.close()
+        await database.close()
 
 
 def main() -> None:

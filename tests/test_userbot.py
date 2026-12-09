@@ -140,6 +140,31 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(expected_log, log_output)
                 self.assertNotIn(token, log_output)
 
+    async def test_analytics_success_logs_http_status_without_customer_data_or_token(self) -> None:
+        token = "private-ingest-token"
+        url = "https://futurex.example/api/questions"
+        request = httpx.Request("POST", url)
+        bot = UserBot.__new__(UserBot)
+        bot._analytics_http = SimpleNamespace(
+            post=AsyncMock(return_value=httpx.Response(201, request=request)),
+        )
+        bot._analytics_ingest_url = url
+        bot.settings = self.analytics_settings(url, token)
+
+        with self.assertLogs("telegram_client.userbot", level="INFO") as captured:
+            await bot._track_question(
+                123,
+                "Private customer question",
+                is_answered=True,
+                answer_summary="Private answer",
+            )
+
+        log_output = "\n".join(captured.output)
+        self.assertIn("Student analytics ingestion succeeded status=201", log_output)
+        self.assertNotIn(token, log_output)
+        self.assertNotIn("Private customer question", log_output)
+        self.assertNotIn("Private answer", log_output)
+
     async def test_escalation_sends_holding_message_and_notifies_admin(self) -> None:
         bot = UserBot.__new__(UserBot)
         bot.database = FakeDatabase()

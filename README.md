@@ -57,9 +57,9 @@ Health checks can help reveal availability, but Render may still spin down a fre
 
 ## Production persistence
 
-Set `DATABASE_URL` in Render to a PostgreSQL/Neon connection URL to persist conversations, incoming-message deduplication receipts, paused chats, escalations, and feedback across deploys. The bot uses SQLite at `DATABASE_PATH` when `DATABASE_URL` is empty. Configure the URL as a Render secret; existing SQLite data is not automatically copied to Postgres.
+Set `DATABASE_URL` in Render to a PostgreSQL/Neon connection URL to persist conversations, incoming-message deduplication receipts, paused chats, escalations, feedback, staff-managed knowledge sources, and style examples across deploys. The bot uses SQLite at `DATABASE_PATH` when `DATABASE_URL` is empty. Configure the URL as a Render secret. On first startup with a relational database, existing local Chroma knowledge and style records are migrated once; later startups rebuild the Chroma index from relational records and bundled starter files.
 
-The relational database does not store ChromaDB or file-based Telegram sessions. Those stay under `data/`, which is mounted to the persistent Render disk in `render.yaml`. The `knowledge_base_ready/` text/Markdown files are synced into Chroma on startup, but staff-added knowledge and style examples still depend on that disk. Back up the disk data if those records must survive disk loss.
+ChromaDB is a derived local index under `data/` and can be rebuilt from the relational database and `knowledge_base_ready/` files, so staff-added knowledge and style examples do not depend on a persistent Render disk when `DATABASE_URL` is configured. File-based Telegram sessions remain under `data/`; use `TELEGRAM_SESSION_STRING` for deployments without persistent session storage.
 
 ## Architecture
 
@@ -69,7 +69,7 @@ The relational database does not store ChromaDB or file-based Telegram sessions.
 - `core/rag_engine.py`: persistent `company_knowledge` and `chat_style_examples` Chroma collections. Knowledge is chunked and embedded; style examples are never treated as factual evidence.
 - On startup, `.txt` and `.md` files in `knowledge_base_ready/` are idempotently synced into the knowledge collection, including updates when a source file changes.
 - `core/anti_hallucination.py`: contextual retrieval for follow-ups, strict company-context-only answers, retrieval similarity gate, citation validation, language selection, and localized escalation response.
-- `database/db.py`: SQLite/Postgres conversation log, incoming-message deduplication, paused-chat state, escalations, and learning feedback.
+- `database/db.py`: SQLite/Postgres conversation log, incoming-message deduplication, paused-chat state, escalations, learning feedback, durable knowledge/style records, and Chroma migration metadata.
 - `admin_panel/`: authenticated dashboard and API for knowledge editing/uploads, escalations, draft approvals, and AI resume controls.
 - `core/learning_pipeline.py`: approved-answer ingestion and JSONL export.
 

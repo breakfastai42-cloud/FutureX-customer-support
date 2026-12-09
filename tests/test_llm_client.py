@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from config.settings import Settings
-from core.llm_client import LLMClient
+from core.llm_client import LLMClient, _decode_json_object
 from pydantic import SecretStr
 
 
@@ -46,6 +46,19 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options.timeout, 20_000)
         self.assertEqual(options.retry_options.attempts, 1)
 
+    def test_json_decoder_preserves_utf8_and_repairs_malformed_unicode_escape(self) -> None:
+        amharic, amharic_repaired = _decode_json_object(
+            '{"answer":"እንዴት ልርዳዎ?"}'
+        )
+        malformed, malformed_repaired = _decode_json_object(
+            r'{"answer":"\u12G4"}'
+        )
+
+        self.assertEqual(amharic["answer"], "እንዴት ልርዳዎ?")
+        self.assertFalse(amharic_repaired)
+        self.assertEqual(malformed["answer"], r"\u12G4")
+        self.assertTrue(malformed_repaired)
+
     def test_openai_sdk_timeout_and_retries_are_bounded(self) -> None:
         client = self.create_client()
         client.settings.llm_provider = "openai"
@@ -67,11 +80,11 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             client._google_chat_models(),
             [
-                "gemini-3.6-flash",
                 "gemini-3.5-flash-lite",
                 "gemini-3.1-flash-lite",
                 "gemini-3-flash-preview",
                 "gemini-4-hydrogen",
+                "gemini-3.6-flash",
             ],
         )
         self.assertEqual(client.settings.llm_fallback_budget_seconds, 75.0)
@@ -113,6 +126,7 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
                 result = await client.complete_json("system", "question")
 
                 self.assertEqual(result, {"answer": "ok"})
+                self.assertIsNotNone(configs[0].response_schema)
                 thinking_config = configs[0].thinking_config
                 if level_name is None:
                     self.assertIsNone(thinking_config)
@@ -121,6 +135,44 @@ class LLMClientFallbackTests(unittest.IsolatedAsyncioTestCase):
                         thinking_config.thinking_level,
                         getattr(types.ThinkingLevel, level_name),
                     )
+
+    async def test_malformed_google_json_retries_then_falls_back_to_next_model(self) -> None:
+        client = self.create_client()
+        client.settings.google_api_key2 = SecretStr("")
+        client.settings.google_chat_model = "gemini-primary"
+        client.settings.google_chat_fallback_models = "gemini-fallback"
+        calls: list[str] = []
+        responses = iter(
+            [
+                r'{"answer":"\u12G4"}',
+                r'{"answer":"\u12G4"}',
+                '{"answer":"እንዴት ልርዳዎ?"}',
+            ]
+        )
+        configs: list[object] = []
+
+        class FakeModels:
+            async def generate_content(
+                self,
+                *,
+                model: str,
+                contents: str,
+                config: object,
+            ) -> SimpleNamespace:
+                calls.append(model)
+                configs.append(config)
+                return SimpleNamespace(text=next(responses))
+
+        fake_client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
+        client._get_google = lambda slot, key: fake_client
+
+        with self.assertLogs("core.llm_client", level="WARNING") as captured:
+            result = await client.complete_json("system", "question")
+
+        self.assertEqual(result, {"answer": "እንዴት ልርዳዎ?"})
+        self.assertEqual(calls, ["gemini-primary", "gemini-primary", "gemini-fallback"])
+        self.assertIn("previous output was malformed", configs[1].system_instruction)
+        self.assertIn("retrying once", "\n".join(captured.output))
 
     async def test_quota_exhaustion_tries_next_configured_key_first(self) -> None:
         client = self.create_client()

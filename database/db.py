@@ -53,6 +53,21 @@ CREATE TABLE IF NOT EXISTS feedback_logs (
     added_to_knowledge INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    source_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_style_examples (
+    id TEXT PRIMARY KEY,
+    document TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rag_store_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -229,6 +244,21 @@ class Database:
                     approved INTEGER NOT NULL DEFAULT 0,
                     added_to_knowledge INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS knowledge_sources (
+                    source_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_style_examples (
+                    id TEXT PRIMARY KEY,
+                    document TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS rag_store_metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 );
                 """
             )
@@ -629,4 +659,100 @@ class Database:
                 """
             )
             return [dict(row) for row in await cursor.fetchall()]
+
+    async def save_knowledge_source(
+        self,
+        source_id: str,
+        title: str,
+        content: str,
+        *,
+        overwrite: bool = True,
+    ) -> None:
+        if overwrite:
+            conflict = (
+                "DO UPDATE SET title=excluded.title, content=excluded.content, "
+                "updated_at=excluded.updated_at"
+            )
+        else:
+            conflict = "DO NOTHING"
+        async with self._connect() as db:
+            await db.execute(
+                f"""
+                INSERT INTO knowledge_sources(source_id, title, content, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(source_id) {conflict}
+                """,
+                (source_id, title, content, utc_now().isoformat()),
+            )
+            await db.commit()
+
+    async def delete_knowledge_source(self, source_id: str) -> None:
+        async with self._connect() as db:
+            await db.execute(
+                "DELETE FROM knowledge_sources WHERE source_id=?",
+                (source_id,),
+            )
+            await db.commit()
+
+    async def list_knowledge_sources(self) -> list[dict[str, str]]:
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT source_id, title, content FROM knowledge_sources ORDER BY source_id"
+            )
+            return [dict(row) for row in await cursor.fetchall()]
+
+    async def save_style_examples(
+        self,
+        examples: Sequence[tuple[str, str]],
+        *,
+        overwrite: bool = True,
+    ) -> None:
+        if not examples:
+            return
+        conflict = (
+            "DO UPDATE SET document=excluded.document"
+            if overwrite
+            else "DO NOTHING"
+        )
+        async with self._connect() as db:
+            for example_id, document in examples:
+                await db.execute(
+                    f"""
+                    INSERT INTO chat_style_examples(id, document, created_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(id) {conflict}
+                    """,
+                    (example_id, document, utc_now().isoformat()),
+                )
+            await db.commit()
+
+    async def list_style_examples(self) -> list[dict[str, str]]:
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, document FROM chat_style_examples ORDER BY created_at, id"
+            )
+            return [dict(row) for row in await cursor.fetchall()]
+
+    async def get_rag_store_metadata(self, key: str) -> str | None:
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT value FROM rag_store_metadata WHERE key=?",
+                (key,),
+            )
+            row = await cursor.fetchone()
+            return str(row["value"]) if row is not None else None
+
+    async def set_rag_store_metadata(self, key: str, value: str) -> None:
+        async with self._connect() as db:
+            await db.execute(
+                """
+                INSERT INTO rag_store_metadata(key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                """,
+                (key, value),
+            )
+            await db.commit()
 
