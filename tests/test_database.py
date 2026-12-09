@@ -114,15 +114,10 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         self.temp_dir.cleanup()
 
-    async def test_escalation_pauses_chat_until_staff_resumes(self) -> None:
+    async def test_escalation_does_not_pause_chat(self) -> None:
         escalation_id = await self.database.create_escalation(123, "Customer question")
 
         self.assertGreater(escalation_id, 0)
-        self.assertTrue(await self.database.is_paused(123))
-        self.assertEqual(await self.database.get_pause_reason(123), "escalation")
-
-        await self.database.resume_chat(123)
-
         self.assertFalse(await self.database.is_paused(123))
         self.assertIsNone(await self.database.get_pause_reason(123))
 
@@ -148,15 +143,35 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([item["chat_id"] for item in paused], [789])
 
-    async def test_manual_human_reply_is_recorded_as_approved_feedback(self) -> None:
+    async def test_manual_human_reply_is_recorded_without_pausing_chat(self) -> None:
         await self.database.create_escalation(789, "Customer question")
 
-        await self.database.record_human_outgoing(789, "Verified human answer", 30)
+        await self.database.record_human_outgoing(789, "Verified human answer")
 
-        self.assertTrue(await self.database.is_paused(789))
+        self.assertFalse(await self.database.is_paused(789))
         feedback = await self.database.list_approved_feedback()
         self.assertEqual(len(feedback), 1)
         self.assertEqual(feedback[0]["answer"], "Verified human answer")
+
+    async def test_escalations_and_manual_replies_preserve_explicit_admin_pause(self) -> None:
+        await self.database.pause_chat(790, "admin_paused")
+
+        await self.database.create_escalation(790, "Customer question")
+        await self.database.record_human_outgoing(790, "Verified human answer")
+
+        self.assertEqual(await self.database.get_pause_reason(790), "admin_paused")
+
+    async def test_startup_clears_legacy_automatic_pauses_only(self) -> None:
+        await self.database.pause_chat(101, "escalation")
+        await self.database.pause_chat(102, "human_takeover")
+        await self.database.pause_chat(103, "admin_paused")
+
+        await self.database.close()
+        await self.database.initialize()
+
+        self.assertFalse(await self.database.is_paused(101))
+        self.assertFalse(await self.database.is_paused(102))
+        self.assertEqual(await self.database.get_pause_reason(103), "admin_paused")
 
     async def test_duplicate_telegram_message_is_recorded_only_once(self) -> None:
         first_id = await self.database.record_incoming_message(

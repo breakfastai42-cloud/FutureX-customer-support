@@ -153,6 +153,31 @@ _CLARIFICATION_STARTS: dict[str, re.Pattern[str]] = {
     "so": re.compile(r"^(?:maxay|kee|sidee|xagee|goorma|yaa|ma)\b", re.IGNORECASE),
     "ti": re.compile(r"^(?:እንታይ|ኣየናይ\w*|ኣበይ|መዓስ|መን|ከመይ)"),
 }
+_VAGUE_MESSAGES = frozenset(
+    {
+        "how",
+        "how much",
+        "what should i do now",
+        "what should i do next",
+        "what do i do now",
+        "what do i do next",
+        "what now",
+        "and now",
+        "it doesnt work",
+        "it does not work",
+        "it is not working",
+        "it isnt working",
+        "not working",
+        "help me",
+        "please help",
+        "please help me",
+        "i need help",
+        "can you help",
+        "can you help me",
+        "eshi mn ladrg ahun",
+    }
+)
+_KEYBOARD_SMASHES = ("asdf", "qwerty", "zxcv", "hjkl")
 
 _UNSUPPORTED_CLARIFICATION_CLAIM = re.compile(
     r"\b(?:we|our|you|your|it|this|that)\s+"
@@ -228,6 +253,85 @@ class AntiHallucination:
         if self._is_amharic_transliteration(question):
             return "am"
         return "en"
+
+    @staticmethod
+    def _looks_like_gibberish(question: str) -> bool:
+        normalized = unicodedata.normalize("NFKC", question).casefold().strip()
+        words = re.findall(r"[^\W\d_]+", normalized, flags=re.UNICODE)
+        if not words:
+            return True
+        if all(word.isascii() for word in words) and any(
+            pattern in " ".join(words) for pattern in _KEYBOARD_SMASHES
+        ):
+            return True
+        if len(words) != 1 or not words[0].isascii() or len(words[0]) < 10:
+            return False
+
+        word = words[0]
+        vowels = sum(character in "aeiouy" for character in word)
+        consonant_runs = re.findall(r"[bcdfghjklmnpqrstvwxz]{4,}", word)
+        return vowels / len(word) <= 0.38 and bool(consonant_runs)
+
+    @staticmethod
+    def _is_vague_without_context(question: str) -> bool:
+        normalized = unicodedata.normalize("NFKC", question).casefold()
+        normalized = re.sub(r"[^\w\s']", " ", normalized, flags=re.UNICODE)
+        normalized = " ".join(normalized.replace("'", "").split())
+        words = normalized.split()
+        return len(words) <= 1 or normalized in _VAGUE_MESSAGES
+
+    @classmethod
+    def _history_has_topic_context(
+        cls,
+        history: Sequence[tuple[str, str]],
+    ) -> bool:
+        for role, message in history:
+            if (
+                cls._social_language_hint(message) is not None
+                or cls._is_vague_without_context(message)
+            ):
+                continue
+            normalized = unicodedata.normalize("NFKC", message).casefold()
+            normalized = " ".join(
+                re.sub(r"[^\w\s]", " ", normalized, flags=re.UNICODE).split()
+            )
+            if role == "Support" and re.fullmatch(
+                r"(?:hi|hello|hey|selam|salam|ሰላም)"
+                r"(?: there)?(?: how can i help(?: you)?| how may i help(?: you)?)?"
+                r"|(?:ሰላም(?: እንዴት ልርዳዎ)?|እንዴት ልርዳዎ)",
+                normalized,
+            ):
+                continue
+            return True
+        return False
+
+    def _clarification_language(
+        self,
+        question: str,
+        history: Sequence[tuple[str, str]],
+    ) -> str:
+        current_language = self.language_for(question)
+        if current_language == "am":
+            return "am"
+        for _, message in reversed(history):
+            if self._contains_ethiopic(message) or self._is_amharic_transliteration(message):
+                return "am"
+        return current_language
+
+    @staticmethod
+    def _safe_clarification(language: str, reason: str) -> ReplyDecision:
+        if language == "am":
+            answer = "እባክዎ ምን ላግዝዎ እንደሚችል በግልጽ ይንገሩኝ?"
+        else:
+            language = "en"
+            answer = "Could you please clarify what you need help with?"
+        return ReplyDecision(
+            answer,
+            False,
+            language,
+            outcome="clarify",
+            reason=reason,
+        )
 
     async def _complete_json_with_script(
         self,
@@ -355,6 +459,28 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
         detected_language = self.language_for(question)
         transliterated_amharic = self._is_amharic_transliteration(question)
         history = self._format_history(conversation_history)
+        clarification_language = self._clarification_language(question, history)
+
+        if _HUMAN_VERIFICATION_REQUEST.search(question):
+            return self._escalation(
+                clarification_language,
+                "human_verification_required",
+            )
+        if self._looks_like_gibberish(question):
+            logger.info("Customer turn outcome=clarify reason=unintelligible_input")
+            return self._safe_clarification(
+                clarification_language,
+                "unintelligible_input",
+            )
+        if (
+            not self._history_has_topic_context(history)
+            and self._is_vague_without_context(question)
+        ):
+            logger.info("Customer turn outcome=clarify reason=ambiguous_without_context")
+            return self._safe_clarification(
+                clarification_language,
+                "ambiguous_without_context",
+            )
 
         # Retrieve knowledge base chunks
         matches = await self.rag.retrieve(
@@ -476,14 +602,6 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                 language = "am"
             elif language not in {"en", "am", "om", "ti", "so"}:
                 language = detected_language
-
-            if _HUMAN_VERIFICATION_REQUEST.search(question):
-                return self._escalation(
-                    language,
-                    "human_verification_required",
-                    matches,
-                    usable,
-                )
 
             if outcome is None:
                 outcome = "escalate" if ESCALATION_TOKEN in answer else "answer"
@@ -709,13 +827,16 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             or ESCALATION_TOKEN in answer
             or not self._clarification_is_safe(answer, language)
         ):
-            decision = self._escalation(
-                language,
-                "unsafe_clarification",
-                matches,
-                usable,
+            logger.warning(
+                "Unsafe clarification replaced with a neutral question; "
+                "retrieved_chunks=%d usable_chunks=%d",
+                len(matches),
+                len(usable),
             )
-            return decision
+            return self._safe_clarification(
+                language,
+                "unsafe_clarification_replaced",
+            )
         return ReplyDecision(
             answer.strip(),
             False,

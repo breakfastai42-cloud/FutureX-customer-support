@@ -31,9 +31,6 @@ from telegram_client.humanizer import MessageDebouncer, simulate_typing
 
 logger = logging.getLogger(__name__)
 
-_MAX_CONSECUTIVE_CLARIFICATIONS = 2
-
-
 class UserBot:
     def __init__(
         self,
@@ -282,28 +279,6 @@ class UserBot:
             }[outcome]
 
             if outcome == "clarify":
-                clarification_count = await self.database.get_clarification_count(chat_id)
-                if clarification_count >= _MAX_CONSECUTIVE_CLARIFICATIONS:
-                    logger.info(
-                        "Chat %s turn outcome=escalate reason=clarification_limit count=%d",
-                        chat_id,
-                        clarification_count + 1,
-                    )
-                    await self._track_question(
-                        chat_id,
-                        question,
-                        is_answered=False,
-                        answer_summary="escalate: clarification_limit",
-                        is_flagged=True,
-                    )
-                    await self._report_unknown(
-                        chat_id,
-                        question,
-                        reason="Repeated clarification limit reached.",
-                        holding_message=self.responder.fallback(decision.language),
-                    )
-                    return
-
                 sent = await self._send_ai(
                     chat_id,
                     decision.answer,
@@ -311,14 +286,10 @@ class UserBot:
                 )
                 if not sent:
                     return
-                clarification_count = await self.database.increment_clarification_count(
-                    chat_id
-                )
                 logger.info(
-                    "Chat %s turn outcome=clarify reason=%s count=%d",
+                    "Chat %s turn outcome=clarify reason=%s",
                     chat_id,
                     reason,
-                    clarification_count,
                 )
                 await self._track_question(
                     chat_id,
@@ -439,11 +410,7 @@ class UserBot:
         self._managed_outgoing[marker] = datetime.now(timezone.utc) + timedelta(seconds=15)
         await self.client.send_message(chat, text)
         await self.learning.log_message(chat_id, "outgoing", text)
-        await self.learning.record_human_outgoing(
-            chat_id,
-            text,
-            self.settings.human_takeover_cooldown_minutes,
-        )
+        await self.learning.record_human_outgoing(chat_id, text)
         await self._resolve_analytics_question(chat_id, text)
 
     async def _track_question(
@@ -550,7 +517,7 @@ class UserBot:
         holding_message: str | None = None,
     ) -> None:
         """
-        Pause the chat, send a safe holding reply, and notify admin via Saved Messages.
+        Save an escalation, send a safe holding reply, and notify admin via Saved Messages.
         """
         # Log the escalation in the database
         escalation_id = await self.database.create_escalation(chat_id, question)
@@ -636,7 +603,7 @@ class UserBot:
                 logger.exception("Failed to notify admin chat %s", target)
 
     # ─────────────────────────────────────────────────────────────
-    # Outgoing messages (human takeover detection)
+    # Outgoing messages (manual staff reply logging)
     # ─────────────────────────────────────────────────────────────
 
     async def on_outgoing(self, event: events.NewMessage.Event) -> None:
@@ -669,22 +636,17 @@ class UserBot:
             # This was an AI-generated message we already tracked — not a human reply
             return
 
-        # It's a human (staff) message — log and pause AI
+        # It's a human (staff) message — log it without changing the AI pause state.
         await self.learning.log_message(event.chat_id, "outgoing", text)
         try:
-            await self.learning.record_human_outgoing(
-                event.chat_id,
-                text,
-                self.settings.human_takeover_cooldown_minutes,
-            )
+            await self.learning.record_human_outgoing(event.chat_id, text)
             await self._resolve_analytics_question(event.chat_id, text)
             logger.info(
-                "Human takeover detected for chat %s — AI paused for %d min",
+                "Manual staff reply recorded for chat %s; AI pause state unchanged",
                 event.chat_id,
-                self.settings.human_takeover_cooldown_minutes,
             )
         except Exception:
-            logger.exception("Could not record human takeover for chat %s", event.chat_id)
+            logger.exception("Could not record manual staff reply for chat %s", event.chat_id)
 
     # ─────────────────────────────────────────────────────────────
     # Cleanup

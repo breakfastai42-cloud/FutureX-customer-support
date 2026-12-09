@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -188,6 +188,10 @@ class Database:
                     for statement in POSTGRES_SCHEMA.split(";"):
                         if statement.strip():
                             await connection.execute(statement)
+                    await connection.execute(
+                        "DELETE FROM paused_chats "
+                        "WHERE reason IN ('escalation', 'human_takeover')"
+                    )
             except Exception:
                 await self.close()
                 raise
@@ -261,6 +265,10 @@ class Database:
                     value TEXT NOT NULL
                 );
                 """
+            )
+            await db.execute(
+                "DELETE FROM paused_chats "
+                "WHERE reason IN ('escalation', 'human_takeover')"
             )
             await db.commit()
 
@@ -449,16 +457,6 @@ class Database:
             )
             escalation_id = int(cursor.lastrowid)
             await db.execute(
-                """
-                INSERT INTO paused_chats(chat_id, reason, paused_until, escalation_id, updated_at)
-                VALUES (?, 'escalation', NULL, ?, ?)
-                ON CONFLICT(chat_id) DO UPDATE SET
-                    reason='escalation', paused_until=NULL,
-                    escalation_id=excluded.escalation_id, updated_at=excluded.updated_at
-                """,
-                (chat_id, escalation_id, now),
-            )
-            await db.execute(
                 "DELETE FROM clarification_state WHERE chat_id=?",
                 (chat_id,),
             )
@@ -593,10 +591,8 @@ class Database:
         self,
         chat_id: int,
         answer: str,
-        cooldown_minutes: int,
     ) -> dict[str, str] | None:
         now = utc_now()
-        until = now + timedelta(minutes=cooldown_minutes)
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
@@ -616,16 +612,6 @@ class Database:
                     """,
                     (chat_id, escalation["question"], answer, now.isoformat()),
                 )
-            await db.execute(
-                """
-                INSERT INTO paused_chats(chat_id, reason, paused_until, updated_at)
-                VALUES (?, 'human_takeover', ?, ?)
-                ON CONFLICT(chat_id) DO UPDATE SET
-                    reason='human_takeover', paused_until=excluded.paused_until,
-                    escalation_id=NULL, updated_at=excluded.updated_at
-                """,
-                (chat_id, until.isoformat(), now.isoformat()),
-            )
             await db.execute(
                 "DELETE FROM clarification_state WHERE chat_id=?",
                 (chat_id,),

@@ -66,8 +66,6 @@ services:
         value: "false"
       - key: DEBOUNCE_SECONDS
         value: "4"
-      - key: HUMAN_TAKEOVER_COOLDOWN_MINUTES
-        value: "30"
       - key: MIN_RETRIEVAL_SIMILARITY
         value: "0.35"
       - key: MAX_CONTEXT_CHUNKS

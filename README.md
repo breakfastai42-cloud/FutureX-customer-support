@@ -4,12 +4,12 @@ An async starter system for customer support on a Telegram **user account** (Tel
 
 ## Safety and operating mode
 
-- The system defaults to **approval-first** (`APPROVAL_REQUIRED=true`). Suggested answers are kept in the staff dashboard and are not sent to customers. An escalation's safe holding message is sent immediately, then AI replies are paused for that chat until staff resume it.
+- The system defaults to **approval-first** (`APPROVAL_REQUIRED=true`). Suggested answers are kept in the staff dashboard and are not sent to customers. An escalation's safe holding message is sent immediately and the chat remains active unless an admin explicitly pauses it in the dashboard.
 - To enable automatic replies after evaluating the system, set `APPROVAL_REQUIRED=false`. Keep `ADMIN_HOST=127.0.0.1` unless access is restricted by a trusted network proxy/firewall.
 - Configure a strong `ADMIN_PASSWORD` before starting. The dashboard and its API use HTTP Basic authentication.
 - AI replies are only sent to a customer who has messaged the account. The assistant does not initiate conversations.
 - Standalone greetings, thanks, and brief acknowledgements are answered by the configured LLM in the customer's language. Amharic written with Latin letters is answered in Amharic Fidel script; company questions remain grounded in the verified knowledge base.
-- Staff messages sent manually from the connected Telegram account pause AI replies for the configured cooldown. An escalation pause remains until a staff member replies or resumes the chat.
+- Staff messages sent manually from the connected Telegram account are logged and can resolve open escalations, but do not pause AI replies. Only an explicit dashboard pause stops AI replies.
 - The model is instructed to use verified knowledge only, must cite retrieved chunk IDs internally, and escalates when retrieval confidence or source support is inadequate. No LLM-based grounding check can guarantee truth; keep approval mode on until measured against your own support cases.
 - Historical chat data is sensitive. Get permission to process it, remove personal identifiers where practical, and secure local database/vector files and backups.
 
@@ -30,7 +30,7 @@ Edit `.env`:
 2. Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `LLM_PROVIDER=google` with `GOOGLE_API_KEY`. Optional `GOOGLE_API_KEY2` through `GOOGLE_API_KEY5` are tried on quota exhaustion. The default Google chat model is `gemini-3.6-flash`; fallback models are configured by `GOOGLE_CHAT_FALLBACK_MODELS`.
    Google requests default to 20 seconds per attempt (minimum 10 seconds), with model/key fallback bounded to 75 seconds. Supported Gemini 3 chat models use minimal thinking, and Gemini 4 Hydrogen uses low thinking. Keep `GOOGLE_EMBEDDING_MODEL` fixed so stored vectors remain compatible. Google keys in the same project share quota, so backups only add capacity when they have independent quotas.
 3. Set a unique `ADMIN_PASSWORD`. Optionally set `TELEGRAM_ADMIN_CHAT_ID` to a staff group/user to receive handoff and draft notifications.
-4. Review the debounce, cooldown, retrieval similarity, and upload-size settings.
+4. Review the debounce, retrieval similarity, and upload-size settings.
 5. Customize the company name, opening greeting, voice, and localized holding messages in `config/persona.yaml`.
 
 Start the application from the project directory:
@@ -82,9 +82,9 @@ The optional analytics service is maintained separately so Vercel's Node runtime
 ## Staff workflow
 
 1. Add trusted facts/FAQs or upload `.txt`, `.md`, and text-based `.pdf` files in the dashboard.
-2. Review drafts in approval-first mode; edit and approve the answer to send it to the customer. This pauses AI for the human cooldown. Optionally add the approved Q&A to verified knowledge.
-3. For an escalation, write and send the human reply in the dashboard. The answer is recorded as feedback; optionally add it to the knowledge base. AI stays paused for the configured human cooldown.
-4. Use **Resume AI** to clear a chat pause manually. Approved examples can be exported from the dashboard as JSONL.
+2. Review drafts in approval-first mode; edit and approve the answer to send it to the customer. This does not pause AI. Optionally add the approved Q&A to verified knowledge.
+3. For an escalation, write and send the human reply in the dashboard. The answer is recorded as feedback; optionally add it to the knowledge base. The AI remains active unless explicitly paused.
+4. Use **Pause AI** or **Resume AI** in the dashboard to control a chat's pause state. Approved examples can be exported from the dashboard as JSONL.
 
 ## Import historical chat examples
 

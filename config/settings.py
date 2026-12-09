@@ -66,9 +66,6 @@ class Settings(BaseSettings):
     # (lets multi-line messages combine into one question)
     debounce_seconds: float = Field(default=4.0, ge=0)
 
-    # Minutes to pause AI after the account owner sends a manual reply
-    human_takeover_cooldown_minutes: int = Field(default=30, ge=0)
-
     # Minimum RAG similarity score to use a knowledge chunk (0–1)
     # Lower = more answers but more risk of hallucination
     # Higher = fewer answers, safer — unknown questions go to Saved Messages

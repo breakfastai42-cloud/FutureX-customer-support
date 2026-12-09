@@ -2,7 +2,6 @@ import asyncio
 import hmac
 import io
 import logging
-from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ from pypdf.errors import PdfReadError
 from config.settings import Settings
 from core.learning_pipeline import LearningPipeline
 from core.rag_engine import RAGEngine
-from database.db import Database, utc_now
+from database.db import Database
 from telegram_client.userbot import UserBot
 
 logger = logging.getLogger(__name__)
@@ -223,11 +222,6 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await database.pause_chat(
-            int(result["chat_id"]),
-            "human_takeover",
-            utc_now() + timedelta(minutes=settings.human_takeover_cooldown_minutes),
-        )
         try:
             await userbot.send_staff_reply(int(result["chat_id"]), body.answer.strip())
         except Exception:
@@ -251,11 +245,6 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        await database.pause_chat(
-            int(item["chat_id"]),
-            "human_takeover",
-            utc_now() + timedelta(minutes=settings.human_takeover_cooldown_minutes),
-        )
         try:
             await userbot.send_staff_reply(int(item["chat_id"]), body.answer.strip())
         except Exception as exc:
@@ -265,6 +254,11 @@ def create_app(
                 detail="Answer was approved and saved, but Telegram delivery failed; send it manually.",
             ) from exc
         return {"status": "sent"}
+
+    @app.post("/api/chats/{chat_id}/pause")
+    async def pause_chat(chat_id: int, _: str = Depends(require_admin)) -> dict[str, str]:
+        await database.pause_chat(chat_id, "admin_paused")
+        return {"status": "paused"}
 
     @app.post("/api/chats/{chat_id}/resume")
     async def resume_chat(chat_id: int, _: str = Depends(require_admin)) -> dict[str, str]:

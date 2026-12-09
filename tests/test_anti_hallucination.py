@@ -223,29 +223,96 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("usable_chunks=0", log_output)
         self.assertIn("top_similarity=0.100", log_output)
 
-    async def test_vague_question_without_chunks_returns_clarification(self) -> None:
+    async def test_vague_question_without_chunks_returns_deterministic_clarification(self) -> None:
         rag = FakeRAG([])
-        llm = FakeLLM(
-            {
-                "outcome": "clarify",
-                "answer": "Which course or package do you mean?",
-                "sources": [],
-                "language": "en",
-            }
-        )
+        llm = FakeLLM({})
         responder = AntiHallucination(llm, rag, {}, 0.35, 5)
 
         decision = await responder.answer("How much?")
 
         self.assertEqual(decision.outcome, "clarify")
         self.assertFalse(decision.escalate)
-        self.assertEqual(decision.answer, "Which course or package do you mean?")
+        self.assertIn("clarify", decision.answer.lower())
         self.assertEqual(decision.source_ids, ())
-        self.assertEqual(llm.calls, 1)
-        self.assertIn(
-            "choose clarify even when no relevant context was retrieved",
-            llm.prompts[0],
+        self.assertEqual(llm.calls, 0)
+        self.assertEqual(rag.retrieve_calls, 0)
+
+    async def test_vague_question_after_only_a_greeting_still_clarifies(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM({})
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer(
+            "How much?",
+            conversation_history=[
+                {"direction": "incoming", "message": "Hello"},
+                {"direction": "outgoing", "message": "Hello! How can I help?"},
+            ],
         )
+
+        self.assertEqual(decision.outcome, "clarify")
+        self.assertFalse(decision.escalate)
+        self.assertEqual(llm.calls, 0)
+        self.assertEqual(rag.retrieve_calls, 0)
+
+    async def test_vague_question_after_amharic_greeting_keeps_amharic_script(self) -> None:
+        responder = AntiHallucination(
+            FakeLLM({}),
+            FakeRAG([]),
+            {},
+            0.35,
+            5,
+        )
+        decision = await responder.answer(
+            "How much?",
+            conversation_history=[
+                {"direction": "outgoing", "message": "ሰላም! እንዴት ልርዳዎ?"},
+            ],
+        )
+        self.assertEqual(decision.outcome, "clarify")
+        self.assertEqual(decision.language, "am")
+        self.assertRegex(decision.answer, r"[\u1200-\u137f]")
+
+    async def test_keyboard_smash_always_gets_safe_clarification_without_model_call(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM({})
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("ashhjhasahjdaha")
+
+        self.assertEqual(decision.outcome, "clarify")
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.reason, "unintelligible_input")
+        self.assertIn("clarify", decision.answer.lower())
+        self.assertEqual(llm.calls, 0)
+        self.assertEqual(rag.retrieve_calls, 0)
+
+    async def test_symbols_and_single_word_without_context_are_clarified(self) -> None:
+        for question in ("???", "registration"):
+            with self.subTest(question=question):
+                responder = AntiHallucination(
+                    FakeLLM({}),
+                    FakeRAG([]),
+                    {},
+                    0.35,
+                    5,
+                )
+                decision = await responder.answer(question)
+                self.assertEqual(decision.outcome, "clarify")
+                self.assertFalse(decision.escalate)
+
+    async def test_gibberish_clarification_uses_recent_amharic_language(self) -> None:
+        responder = AntiHallucination(FakeLLM({}), FakeRAG([]), {}, 0.35, 5)
+        decision = await responder.answer(
+            "ashhjhasahjdaha",
+            conversation_history=[
+                {"direction": "incoming", "message": "Memezgeb felge neber"},
+                {"direction": "outgoing", "message": "እሺ፣ እርዳዎታለሁ።"},
+            ],
+        )
+        self.assertEqual(decision.outcome, "clarify")
+        self.assertEqual(decision.language, "am")
+        self.assertRegex(decision.answer, r"[\u1200-\u137f]")
 
     async def test_amharic_clarification_uses_ethiopic_script(self) -> None:
         rag = FakeRAG([])
@@ -352,11 +419,17 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
                     5,
                 )
 
-                decision = await responder.answer("How much?")
+                decision = await responder.answer(
+                    "How much?",
+                    conversation_history=[
+                        {"direction": "incoming", "message": "I am asking about a course."}
+                    ],
+                )
 
-                self.assertEqual(decision.outcome, "escalate")
-                self.assertTrue(decision.escalate)
-                self.assertEqual(decision.reason, "unsafe_clarification")
+                self.assertEqual(decision.outcome, "clarify")
+                self.assertFalse(decision.escalate)
+                self.assertEqual(decision.reason, "unsafe_clarification_replaced")
+                self.assertNotIn("500 birr", decision.answer)
 
         no_context_responder = AntiHallucination(
             FakeLLM({
@@ -370,7 +443,9 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
             0.35,
             5,
         )
-        ungrounded = await no_context_responder.answer("How much?")
+        ungrounded = await no_context_responder.answer(
+            "What are your current course requirements?"
+        )
         self.assertEqual(ungrounded.outcome, "escalate")
         self.assertEqual(ungrounded.reason, "no_retrieved_chunks")
 
@@ -399,7 +474,7 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
             llm, rag, {"fallback_messages": {"am": "ይቅርታ፣ እያጣራን ነው።"}}, 0.35, 5
         )
 
-        decision = await responder.answer("ጥያቄ")
+        decision = await responder.answer("የመመለሻ ፖሊሲያችሁ ምንድነው?")
 
         self.assertTrue(decision.escalate)
         self.assertEqual(decision.answer, "ይቅርታ፣ እያጣራን ነው።")

@@ -331,7 +331,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot._send_ai.await_count, 2)
         self.assertEqual(bot.database.get_recent_messages.await_count, 2)
 
-    async def test_human_takeover_during_llm_call_discards_ai_reply(self) -> None:
+    async def test_admin_pause_during_llm_call_discards_ai_reply(self) -> None:
         bot = UserBot.__new__(UserBot)
         bot._chat_processing_locks = {}
         bot.settings = SimpleNamespace(approval_required=False)
@@ -358,7 +358,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         bot._send_ai.assert_not_awaited()
         bot._track_question.assert_not_awaited()
 
-    async def test_human_takeover_during_typing_prevents_send(self) -> None:
+    async def test_admin_pause_during_typing_prevents_send(self) -> None:
         from unittest.mock import patch
 
         bot = UserBot.__new__(UserBot)
@@ -366,7 +366,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         bot._managed_outgoing = {}
         bot.client = SimpleNamespace(send_message=AsyncMock())
         bot.database = SimpleNamespace(
-            get_pause_reason=AsyncMock(return_value="escalation"),
+            get_pause_reason=AsyncMock(return_value="admin_paused"),
             is_paused=AsyncMock(return_value=True),
         )
         bot.learning = SimpleNamespace(log_message=AsyncMock())
@@ -380,7 +380,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sent)
         bot.client.send_message.assert_not_awaited()
         bot.learning.log_message.assert_not_awaited()
-        self.assertIn("reason=escalation", "\n".join(captured.output))
+        self.assertIn("reason=admin_paused", "\n".join(captured.output))
         self.assertNotIn("human takeover", "\n".join(captured.output))
 
     async def test_vague_turn_sends_clarification_without_escalating_or_pausing(self) -> None:
@@ -402,7 +402,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(await database.list_escalations(), [])
             self.assertFalse(await database.is_paused(123))
-            self.assertEqual(await database.get_clarification_count(123), 1)
+            self.assertEqual(await database.get_clarification_count(123), 0)
             bot._send_ai.assert_awaited_once_with(
                 123,
                 "Which course or package do you mean?",
@@ -418,7 +418,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
             )
             await database.close()
 
-    async def test_unsupported_clear_turn_escalates_sends_holding_and_pauses(self) -> None:
+    async def test_unsupported_clear_turn_escalates_without_pausing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             database = Database(Path(temp_dir) / "test.sqlite3")
             await database.initialize()
@@ -437,7 +437,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
 
             escalations = await database.list_escalations()
             self.assertEqual(len(escalations), 1)
-            self.assertTrue(await database.is_paused(123))
+            self.assertFalse(await database.is_paused(123))
             bot._send_holding_message.assert_awaited_once_with(
                 123, "Our team will check."
             )
@@ -451,12 +451,38 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
             )
             await database.close()
 
-    async def test_third_consecutive_clarification_escalates_and_resets_count(self) -> None:
+    async def test_llm_error_escalates_without_pausing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             database = Database(Path(temp_dir) / "test.sqlite3")
             await database.initialize()
-            await database.increment_clarification_count(123)
-            await database.increment_clarification_count(123)
+            bot = create_processing_bot(
+                database,
+                SimpleNamespace(
+                    answer="",
+                    outcome="escalate",
+                    reason="llm_or_rag_error",
+                    escalate=True,
+                    language="en",
+                ),
+            )
+            bot.responder.answer.side_effect = RuntimeError("provider unavailable")
+            bot.responder.language_for = lambda question: "en"
+
+            await bot.process_message(123, "What are your enrollment requirements?")
+
+            self.assertEqual(len(await database.list_escalations()), 1)
+            self.assertFalse(await database.is_paused(123))
+            bot._send_holding_message.assert_awaited_once_with(
+                123,
+                "Our team will check.",
+            )
+            bot._notify_saved_messages.assert_awaited_once()
+            await database.close()
+
+    async def test_repeated_clarifications_never_escalate_or_pause(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Database(Path(temp_dir) / "test.sqlite3")
+            await database.initialize()
             bot = create_processing_bot(
                 database,
                 SimpleNamespace(
@@ -468,16 +494,55 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
 
-            await bot.process_message(123, "Still unclear")
+            for question in (
+                "How much?",
+                "ashhjhasahjdaha",
+                "Still unclear once more",
+            ):
+                await bot.process_message(123, question)
 
-            self.assertEqual(len(await database.list_escalations()), 1)
-            self.assertTrue(await database.is_paused(123))
-            self.assertEqual(await database.get_clarification_count(123), 0)
-            bot._send_ai.assert_not_awaited()
-            bot._send_holding_message.assert_awaited_once_with(
-                123, "Our team will check."
+            self.assertEqual(await database.list_escalations(), [])
+            self.assertFalse(await database.is_paused(123))
+            self.assertEqual(bot._send_ai.await_count, 3)
+            bot._send_holding_message.assert_not_awaited()
+            bot._notify_saved_messages.assert_not_awaited()
+            await database.close()
+
+    async def test_manual_telegram_reply_marks_escalation_handled_without_pausing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Database(Path(temp_dir) / "test.sqlite3")
+            await database.initialize()
+            await database.create_escalation(123, "Customer question")
+            bot = UserBot.__new__(UserBot)
+            bot._managed_outgoing = {}
+            bot._analytics_http = None
+            bot._analytics_ingest_url = None
+            bot.settings = SimpleNamespace(telegram_admin_chat_id=None)
+            bot.learning = SimpleNamespace(
+                log_message=AsyncMock(),
+                record_human_outgoing=AsyncMock(
+                    side_effect=database.record_human_outgoing,
+                ),
             )
-            bot._notify_saved_messages.assert_awaited_once()
+            bot._get_own_id = AsyncMock(return_value=999)
+            bot._resolve_analytics_question = AsyncMock()
+            event = SimpleNamespace(
+                is_private=True,
+                chat_id=123,
+                raw_text="Verified human answer",
+            )
+
+            await bot.on_outgoing(event)
+
+            self.assertFalse(await database.is_paused(123))
+            self.assertEqual(await database.list_escalations(), [])
+            feedback = await database.list_approved_feedback()
+            self.assertEqual(feedback[0]["answer"], "Verified human answer")
+            bot.learning.log_message.assert_awaited_once_with(
+                123,
+                "outgoing",
+                "Verified human answer",
+            )
             await database.close()
 
 

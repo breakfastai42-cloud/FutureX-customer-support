@@ -25,9 +25,8 @@ class LearningPipeline:
         self,
         chat_id: int,
         answer: str,
-        cooldown_minutes: int,
     ) -> None:
-        pair = await self.database.record_human_outgoing(chat_id, answer, cooldown_minutes)
+        pair = await self.database.record_human_outgoing(chat_id, answer)
         if pair is not None:
             await self.rag.add_style_example(pair["question"], answer)
 
