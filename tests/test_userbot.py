@@ -5,6 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
+from pydantic import SecretStr
+
 from database.db import Database
 from telegram_client.userbot import UserBot
 
@@ -43,6 +46,100 @@ class FakeDatabase:
 
 
 class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def analytics_settings(url: str | None, token: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            debounce_seconds=0.1,
+            analytics_ingest_url=url,
+            analytics_ingest_token=SecretStr(token),
+        )
+
+    async def test_analytics_ingestion_startup_logs_configuration_without_secrets(self) -> None:
+        token = "private-ingest-token"
+        url = "https://futurex.example/api/questions"
+        settings = self.analytics_settings(url, token)
+
+        with self.assertLogs("telegram_client.userbot", level="INFO") as captured:
+            bot = UserBot(
+                SimpleNamespace(),
+                settings,
+                object(),
+                object(),
+                object(),
+                {},
+            )
+
+        self.assertIsNotNone(bot._analytics_http)
+        log_output = "\n".join(captured.output)
+        self.assertIn("Student analytics ingestion enabled", log_output)
+        self.assertIn("endpoint_path=/api/questions", log_output)
+        self.assertNotIn(token, log_output)
+        self.assertNotIn(url, log_output)
+        await bot.close()
+
+    async def test_analytics_ingestion_warns_when_token_is_missing(self) -> None:
+        settings = self.analytics_settings(
+            "https://futurex.example/api/questions",
+            "",
+        )
+
+        with self.assertLogs("telegram_client.userbot", level="WARNING") as captured:
+            bot = UserBot(
+                SimpleNamespace(),
+                settings,
+                object(),
+                object(),
+                object(),
+                {},
+            )
+
+        self.assertIsNone(bot._analytics_http)
+        self.assertIn(
+            "reason=missing_ANALYTICS_INGEST_TOKEN",
+            "\n".join(captured.output),
+        )
+        await bot.close()
+
+    async def test_analytics_http_errors_log_status_or_network_type_without_token(self) -> None:
+        token = "private-ingest-token"
+        url = "https://futurex.example/api/questions"
+        request = httpx.Request("POST", url)
+        response = httpx.Response(401, request=request)
+        failures = (
+            (
+                httpx.HTTPStatusError(
+                    "Unauthorized",
+                    request=request,
+                    response=response,
+                ),
+                "status=401",
+            ),
+            (
+                httpx.ConnectError("Connection refused", request=request),
+                "network_error=ConnectError",
+            ),
+        )
+
+        for error, expected_log in failures:
+            with self.subTest(error=type(error).__name__):
+                bot = UserBot.__new__(UserBot)
+                bot._analytics_http = SimpleNamespace(
+                    post=AsyncMock(side_effect=error),
+                )
+                bot._analytics_ingest_url = url
+                bot.settings = self.analytics_settings(url, token)
+
+                with self.assertLogs("telegram_client.userbot", level="WARNING") as captured:
+                    await bot._track_question(
+                        123,
+                        "A customer question",
+                        is_answered=False,
+                    )
+
+                log_output = "\n".join(captured.output)
+                self.assertIn(expected_log, log_output)
+                self.assertNotIn(token, log_output)
+
     async def test_escalation_sends_holding_message_and_notifies_admin(self) -> None:
         bot = UserBot.__new__(UserBot)
         bot.database = FakeDatabase()

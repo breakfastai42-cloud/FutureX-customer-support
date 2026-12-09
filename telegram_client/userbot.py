@@ -54,11 +54,48 @@ class UserBot:
         self._chat_entities: dict[int, hints.EntityLike] = {}
         self._chat_processing_locks: dict[int, asyncio.Lock] = {}
         self._managed_outgoing: dict[tuple[int, str], datetime] = {}
-        self._analytics_http = (
-            httpx.AsyncClient(timeout=5.0)
-            if settings.analytics_ingest_url and settings.analytics_ingest_token.get_secret_value()
-            else None
-        )
+        self._analytics_ingest_url: str | None = None
+        self._analytics_http: httpx.AsyncClient | None = None
+        analytics_url = (settings.analytics_ingest_url or "").strip()
+        analytics_token = settings.analytics_ingest_token.get_secret_value()
+        if not analytics_url and not analytics_token:
+            logger.info(
+                "Student analytics ingestion disabled reason=not_configured"
+            )
+        elif not analytics_url:
+            logger.warning(
+                "Student analytics ingestion disabled reason=missing_ANALYTICS_INGEST_URL"
+            )
+        elif not analytics_token:
+            logger.warning(
+                "Student analytics ingestion disabled reason=missing_ANALYTICS_INGEST_TOKEN"
+            )
+        else:
+            try:
+                parsed_analytics_url = httpx.URL(analytics_url)
+            except httpx.InvalidURL:
+                parsed_analytics_url = None
+            if (
+                parsed_analytics_url is None
+                or parsed_analytics_url.scheme not in {"http", "https"}
+                or not parsed_analytics_url.host
+                or parsed_analytics_url.path != "/api/questions"
+                or parsed_analytics_url.query
+                or parsed_analytics_url.fragment
+                or parsed_analytics_url.username
+                or parsed_analytics_url.password
+            ):
+                logger.warning(
+                    "Student analytics ingestion disabled reason=invalid_ANALYTICS_INGEST_URL "
+                    "expected_path=/api/questions"
+                )
+            else:
+                self._analytics_ingest_url = str(parsed_analytics_url)
+                self._analytics_http = httpx.AsyncClient(timeout=5.0)
+                logger.info(
+                    "Student analytics ingestion enabled endpoint_path=/api/questions "
+                    "bearer_token=configured"
+                )
         # Cache own user ID so we can send to Saved Messages
         self._own_id: int | None = None
 
@@ -418,7 +455,9 @@ class UserBot:
         answer_summary: str | None = None,
         is_flagged: bool = False,
     ) -> None:
-        if self._analytics_http is None:
+        analytics_http = self._analytics_http
+        analytics_url = self._analytics_ingest_url
+        if analytics_http is None or analytics_url is None:
             return
         token = self.settings.analytics_ingest_token.get_secret_value()
         student_id = hmac.new(
@@ -427,8 +466,8 @@ class UserBot:
             hashlib.sha256,
         ).hexdigest()
         try:
-            result = await self._analytics_http.post(
-                self.settings.analytics_ingest_url,
+            result = await analytics_http.post(
+                analytics_url,
                 headers={"Authorization": f"Bearer {token}"},
                 json={
                     "student_id": student_id,
@@ -441,11 +480,26 @@ class UserBot:
                 },
             )
             result.raise_for_status()
-        except httpx.HTTPError:
-            logger.exception("Student analytics ingestion failed for chat %s", chat_id)
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "Student analytics ingestion failed status=%d",
+                exc.response.status_code,
+            )
+        except httpx.RequestError as exc:
+            logger.warning(
+                "Student analytics ingestion failed network_error=%s",
+                type(exc).__name__,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Student analytics ingestion failed error_type=%s",
+                type(exc).__name__,
+            )
 
     async def _resolve_analytics_question(self, chat_id: int, answer: str) -> None:
-        if self._analytics_http is None:
+        analytics_http = self._analytics_http
+        analytics_url = self._analytics_ingest_url
+        if analytics_http is None or analytics_url is None:
             return
         token = self.settings.analytics_ingest_token.get_secret_value()
         student_id = hmac.new(
@@ -454,14 +508,27 @@ class UserBot:
             hashlib.sha256,
         ).hexdigest()
         try:
-            result = await self._analytics_http.post(
-                f"{self.settings.analytics_ingest_url}?action=resolve",
+            result = await analytics_http.post(
+                f"{analytics_url}?action=resolve",
                 headers={"Authorization": f"Bearer {token}"},
                 json={"student_id": student_id, "answer_summary": answer[:5_000]},
             )
             result.raise_for_status()
-        except httpx.HTTPError:
-            logger.exception("Student analytics resolution failed for chat %s", chat_id)
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "Student analytics resolution failed status=%d",
+                exc.response.status_code,
+            )
+        except httpx.RequestError as exc:
+            logger.warning(
+                "Student analytics resolution failed network_error=%s",
+                type(exc).__name__,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Student analytics resolution failed error_type=%s",
+                type(exc).__name__,
+            )
 
     # ─────────────────────────────────────────────────────────────
     # Admin notifications — always go to Saved Messages

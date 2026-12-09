@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc --noEmit",
     "dev": "vercel dev",
-    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test": "tsx --test tests/*.test.ts",
     "db:setup": "tsx scripts/setup-db.ts",
     "db:seed": "tsx scripts/seed.ts",
     "smoke:api": "tsx scripts/smoke-api.ts"

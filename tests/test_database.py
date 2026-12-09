@@ -3,9 +3,11 @@ import tempfile
 import types
 import unittest
 from datetime import timedelta
+from os import environ
 from pathlib import Path
 from unittest.mock import patch
 
+from config.settings import Settings
 from database.db import Database, utc_now
 
 
@@ -193,7 +195,17 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any("CREATE TABLE IF NOT EXISTS conversations" in sql for sql in pool.connection.executed)
         )
+        schema = "\n".join(pool.connection.executed)
+        for table in ("paused_chats", "escalations", "feedback_logs"):
+            self.assertIn(f"CREATE TABLE IF NOT EXISTS {table}", schema)
         self.assertIn("$1", pool.connection.fetches[0])
+
+    async def test_database_url_is_loaded_from_environment(self) -> None:
+        database_url = "postgresql://user:password@neon.example/test?sslmode=require"
+        with patch.dict(environ, {"DATABASE_URL": database_url}):
+            settings = Settings(_env_file=None)
+
+        self.assertEqual(settings.database_url.get_secret_value(), database_url)
 
 
 if __name__ == "__main__":

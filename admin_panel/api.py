@@ -6,8 +6,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field, field_validator
@@ -117,17 +117,29 @@ def create_app(
             )
         return credentials.username
 
-    @app.get("/healthz", include_in_schema=False)
-    async def health_check() -> JSONResponse:
+    @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+    async def health_check(request: Request) -> Response:
+        if request.method == "HEAD":
+            return Response(status_code=200, headers={"Cache-Control": "no-store"})
         return JSONResponse(
             {"status": "ok"},
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/status", response_class=HTMLResponse, include_in_schema=False)
-    async def service_status() -> HTMLResponse:
+    @app.api_route(
+        "/status",
+        methods=["GET", "HEAD"],
+        response_class=HTMLResponse,
+        include_in_schema=False,
+    )
+    async def service_status(request: Request) -> Response:
+        if request.method == "HEAD":
+            return Response(status_code=200, headers={"Cache-Control": "no-store"})
         template = template_environment.get_template("status.html")
-        return HTMLResponse(template.render())
+        return HTMLResponse(
+            template.render(),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/", response_class=HTMLResponse)
     async def index(_: str = Depends(require_admin)) -> HTMLResponse:

@@ -23,7 +23,7 @@ test("skips detail queries when the reporting week has no questions", async () =
   const sql = (async (_strings: TemplateStringsArray, ..._values: unknown[]) => {
     queryCount += 1;
     return [{ total_questions: 0, unique_students: 0, open_questions: 0 }];
-  }) as ReturnType<typeof getSql>;
+  }) as unknown as ReturnType<typeof getSql>;
 
   const data = await collectWeeklyData(sql, new Date("2026-12-02T00:00:00.000Z"));
 

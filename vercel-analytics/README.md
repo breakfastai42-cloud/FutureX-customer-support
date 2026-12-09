@@ -40,7 +40,7 @@ After starting `vercel dev` with the seeded Neon database and `ANALYTICS_API_TOK
 2. Set `DATABASE_URL` to Neon’s pooled connection string, plus `ANALYTICS_API_TOKEN`, `ANALYTICS_INGEST_TOKEN`, `GEMINI_API_KEY`, and `CRON_SECRET` in Preview/Production environment settings. Add `GEMINI_API_KEY2` through `GEMINI_API_KEY5` only if you have separate Gemini projects/quotas.
 3. Run `npm run db:setup` and (only for a demo environment) `npm run db:seed` against the intended Neon database.
 4. Deploy. The dashboard requires the exact `ANALYTICS_API_TOKEN` value configured for that Vercel environment; enter it when prompted. If `/api/health` reports missing tables, run `npm run db:setup` against the same `DATABASE_URL`. Vercel Cron invokes the prior complete Monday–Sunday week at 00:00 UTC each Monday.
-5. To connect the Python Telegram service, set its `ANALYTICS_INGEST_URL=https://<deployment>/api/questions` and `ANALYTICS_INGEST_TOKEN` to the same value configured for that variable in Vercel. Without these Render settings the dashboard remains empty.
+5. To connect the Python Telegram service on Render, set `ANALYTICS_INGEST_URL` to `https://<deployment>/api/questions` (the endpoint path is exactly `/api/questions`) and set `ANALYTICS_INGEST_TOKEN` to the same secret configured in Vercel. The bot sends `POST` requests with `Authorization: Bearer <ANALYTICS_INGEST_TOKEN>` and JSON fields `student_id`, `question_text`, `topic_category`, `ai_answer_summary`, `is_answered`, `is_flagged`, and `source_message_id`. Staff resolutions use the same endpoint with `?action=resolve` and JSON fields `student_id` and `answer_summary`. Without these Render settings the dashboard remains empty.
 
 All data APIs require bearer-token authentication. The ingestion route uses its own token, and the cron route accepts only `CRON_SECRET`. `/api/health` reports whether configuration exists without disclosing credentials. SQL values use Neon’s parameterized tagged-template API.
 
@@ -49,7 +49,7 @@ All data APIs require bearer-token authentication. The ingestion route uses its 
 - `GET /api/health`: safe configuration status (no credentials).
 - `GET /api/analytics?period=7|14|30` (or `from=YYYY-MM-DD&to=YYYY-MM-DD`): authenticated aggregates.
 - `GET /api/questions?q=&category=&unanswered=true&page=1&limit=25`: authenticated question feed; append `format=csv` to export.
-- `POST /api/questions`: ingestion token + JSON question event.
+- `POST /api/questions`: ingestion token + JSON question event; add `?action=resolve` for the staff-resolution payload.
 - `GET /api/reports?week_start=YYYY-MM-DD`: report history.
 - `POST /api/reports/generate`: generate and save last complete week's AI report.
 - `GET /api/cron/weekly-report`: Vercel Cron-only generation endpoint.
