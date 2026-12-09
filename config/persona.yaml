@@ -11,6 +11,11 @@ brand_voice:
   - For payment and account issues, always direct to 0911070663 or @futurexhelp.
   - Never make up pricing or feature information — only use the verified knowledge base.
   - Prices may increase periodically — always mention students should register early.
+clarification_rules:
+  - Ask only one brief question that identifies the missing detail in the customer's request.
+  - Do not include an answer, assumptions, prices, policies, timelines, payment instructions, contact details, or links.
+  - Do not include factual statements before or after the question.
+  - Use the customer's language; write Amharic in Ethiopic (Fidel) script.
 support_contact: "0911070663"
 telegram_support: "@futurexhelp"
 support_bot: "@FutureX_Support_bot"

@@ -75,10 +75,12 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertGreater(escalation_id, 0)
         self.assertTrue(await self.database.is_paused(123))
+        self.assertEqual(await self.database.get_pause_reason(123), "escalation")
 
         await self.database.resume_chat(123)
 
         self.assertFalse(await self.database.is_paused(123))
+        self.assertIsNone(await self.database.get_pause_reason(123))
 
     async def test_expired_human_takeover_pause_is_cleared(self) -> None:
         await self.database.pause_chat(
@@ -88,6 +90,7 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertFalse(await self.database.is_paused(456))
+        self.assertIsNone(await self.database.get_pause_reason(456))
 
     async def test_paused_chat_list_excludes_expired_takeovers(self) -> None:
         await self.database.pause_chat(
@@ -151,6 +154,16 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
                 ("outgoing", "Send the receipt to support."),
             ],
         )
+
+    async def test_clarification_count_caps_and_resets_after_resolution(self) -> None:
+        self.assertEqual(await self.database.get_clarification_count(555), 0)
+        self.assertEqual(await self.database.increment_clarification_count(555), 1)
+        self.assertEqual(await self.database.increment_clarification_count(555), 2)
+        self.assertEqual(await self.database.get_clarification_count(555), 2)
+
+        await self.database.reset_clarification_count(555)
+
+        self.assertEqual(await self.database.get_clarification_count(555), 0)
 
     async def test_postgres_url_initializes_schema_and_uses_persistent_connection(self) -> None:
         pool = FakePostgresPool()

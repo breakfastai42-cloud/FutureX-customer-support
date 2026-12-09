@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS incoming_message_receipts (
     created_at TEXT NOT NULL,
     PRIMARY KEY (chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS clarification_state (
+    chat_id BIGINT PRIMARY KEY,
+    clarification_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS paused_chats (
     chat_id BIGINT PRIMARY KEY,
     reason TEXT NOT NULL,
@@ -193,6 +198,11 @@ class Database:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (chat_id, message_id)
                 );
+                CREATE TABLE IF NOT EXISTS clarification_state (
+                    chat_id INTEGER PRIMARY KEY,
+                    clarification_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS paused_chats (
                     chat_id INTEGER PRIMARY KEY,
                     reason TEXT NOT NULL,
@@ -315,7 +325,44 @@ class Database:
             )
             return await cursor.fetchone() is not None
 
-    async def is_paused(self, chat_id: int) -> bool:
+    async def get_clarification_count(self, chat_id: int) -> int:
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT clarification_count FROM clarification_state WHERE chat_id=?",
+                (chat_id,),
+            )
+            row = await cursor.fetchone()
+            return int(row[0]) if row else 0
+
+    async def increment_clarification_count(self, chat_id: int) -> int:
+        async with self._connect() as db:
+            await db.execute(
+                """
+                INSERT INTO clarification_state(chat_id, clarification_count, updated_at)
+                VALUES (?, 1, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    clarification_count=clarification_state.clarification_count + 1,
+                    updated_at=excluded.updated_at
+                """,
+                (chat_id, utc_now().isoformat()),
+            )
+            cursor = await db.execute(
+                "SELECT clarification_count FROM clarification_state WHERE chat_id=?",
+                (chat_id,),
+            )
+            row = await cursor.fetchone()
+            await db.commit()
+            return int(row[0])
+
+    async def reset_clarification_count(self, chat_id: int) -> None:
+        async with self._connect() as db:
+            await db.execute(
+                "DELETE FROM clarification_state WHERE chat_id=?",
+                (chat_id,),
+            )
+            await db.commit()
+
+    async def get_pause_reason(self, chat_id: int) -> str | None:
         now = utc_now().isoformat()
         async with self._connect() as db:
             cursor = await db.execute(
@@ -324,13 +371,16 @@ class Database:
             )
             row = await cursor.fetchone()
             if row is None:
-                return False
+                return None
             reason, paused_until = row
             if reason == "human_takeover" and paused_until and paused_until <= now:
                 await db.execute("DELETE FROM paused_chats WHERE chat_id = ?", (chat_id,))
                 await db.commit()
-                return False
-            return True
+                return None
+            return str(reason)
+
+    async def is_paused(self, chat_id: int) -> bool:
+        return await self.get_pause_reason(chat_id) is not None
 
     async def pause_chat(
         self,
@@ -377,6 +427,10 @@ class Database:
                     escalation_id=excluded.escalation_id, updated_at=excluded.updated_at
                 """,
                 (chat_id, escalation_id, now),
+            )
+            await db.execute(
+                "DELETE FROM clarification_state WHERE chat_id=?",
+                (chat_id,),
             )
             await db.commit()
             return escalation_id
@@ -542,12 +596,20 @@ class Database:
                 """,
                 (chat_id, until.isoformat(), now.isoformat()),
             )
+            await db.execute(
+                "DELETE FROM clarification_state WHERE chat_id=?",
+                (chat_id,),
+            )
             await db.commit()
             return {"question": str(escalation["question"])} if escalation is not None else None
 
     async def resume_chat(self, chat_id: int) -> None:
         async with self._connect() as db:
             await db.execute("DELETE FROM paused_chats WHERE chat_id=?", (chat_id,))
+            await db.execute(
+                "DELETE FROM clarification_state WHERE chat_id=?",
+                (chat_id,),
+            )
             await db.execute(
                 """
                 UPDATE escalations SET status='reviewed', resolved_at=?

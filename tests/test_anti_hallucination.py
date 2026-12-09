@@ -64,6 +64,136 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(decision.escalate)
         self.assertEqual(decision.source_ids, ("faq:0",))
 
+    async def test_prompt_lists_allowed_ids_and_retries_missing_citation_once(self) -> None:
+        rag = FakeRAG(
+            [{
+                "id": "registration:0",
+                "title": "Registration",
+                "text": "Send the receipt to support.",
+                "similarity": 0.8,
+            }]
+        )
+        llm = SequenceLLM(
+            [
+                {
+                    "action": "answer",
+                    "answer": "Send the receipt to support.",
+                    "sources": [],
+                    "language": "en",
+                },
+                {
+                    "action": "answer",
+                    "answer": "Send the receipt to support.",
+                    "sources": ["registration:0"],
+                    "language": "en",
+                },
+            ]
+        )
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("How do I register?")
+
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.source_ids, ("registration:0",))
+        self.assertEqual(llm.calls, 2)
+        self.assertIn("ALLOWED_SOURCE_IDS", llm.user_prompts[0])
+        self.assertIn("- registration:0", llm.user_prompts[0])
+        self.assertIn("CITATION CORRECTION", llm.prompts[1])
+        self.assertIn('action="answer"', llm.prompts[1])
+
+    async def test_unambiguous_bracket_and_file_suffix_variants_normalize(self) -> None:
+        rag = FakeRAG(
+            [{
+                "id": "registration.md:0",
+                "title": "Registration",
+                "text": "Send the receipt to support.",
+                "similarity": 0.8,
+            }]
+        )
+        llm = FakeLLM({
+            "action": "answer",
+            "answer": "Send the receipt to support.",
+            "sources": [" [ registration.txt:0 ] "],
+            "language": "en",
+        })
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("How do I register?")
+
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.source_ids, ("registration.md:0",))
+        self.assertEqual(llm.calls, 1)
+
+    async def test_ambiguous_citation_alias_is_rejected(self) -> None:
+        responder = AntiHallucination(FakeLLM({}), FakeRAG([]), {}, 0.35, 5)
+
+        ambiguous_variants = (
+            (
+                "registration.md:0",
+                ["registration:0", "registration.txt:0"],
+            ),
+            (
+                "faq   entry:0",
+                ["faq entry:0", "faq  entry:0"],
+            ),
+        )
+        for citation, allowed_ids in ambiguous_variants:
+            with self.subTest(citation=citation):
+                normalized, invalid = responder._normalize_source_ids(
+                    [citation],
+                    allowed_ids,
+                )
+
+                self.assertEqual(normalized, ())
+                self.assertEqual(invalid, [citation])
+
+    async def test_invalid_citation_retry_stays_strict_and_redacts_log_values(self) -> None:
+        rag = FakeRAG(
+            [{
+                "id": "faq:0",
+                "title": "Returns",
+                "text": "Returns are accepted.",
+                "similarity": 0.8,
+            }]
+        )
+        private_value = "customer@example.com 0911234567"
+        llm = SequenceLLM(
+            [
+                {
+                    "action": "answer",
+                    "answer": "Returns are accepted.",
+                    "sources": [private_value],
+                    "language": "en",
+                },
+                {
+                    "action": "answer",
+                    "answer": "Returns are accepted.",
+                    "sources": [private_value],
+                    "language": "en",
+                },
+            ]
+        )
+        responder = AntiHallucination(
+            llm,
+            rag,
+            {"fallback_messages": {"en": "Checking."}},
+            0.35,
+            5,
+        )
+
+        with self.assertLogs("core.anti_hallucination", level="WARNING") as captured:
+            decision = await responder.answer("What is your return policy?")
+
+        self.assertTrue(decision.escalate)
+        self.assertEqual(decision.reason, "invalid_citations")
+        self.assertEqual(llm.calls, 2)
+        log_output = "\n".join(captured.output)
+        self.assertIn("invalid_sources=", log_output)
+        self.assertIn("allowed_source_ids=['faq:0']", log_output)
+        self.assertIn("[redacted-email]", log_output)
+        self.assertIn("[redacted-phone]", log_output)
+        self.assertNotIn(private_value, log_output)
+
     async def test_escalates_when_model_cites_unknown_source(self) -> None:
         rag = FakeRAG(
             [{"id": "faq:0", "title": "Returns", "text": "Returns accepted.", "similarity": 0.8}]
@@ -92,6 +222,157 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("retrieved_chunks=1", log_output)
         self.assertIn("usable_chunks=0", log_output)
         self.assertIn("top_similarity=0.100", log_output)
+
+    async def test_vague_question_without_chunks_returns_clarification(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM(
+            {
+                "outcome": "clarify",
+                "answer": "Which course or package do you mean?",
+                "sources": [],
+                "language": "en",
+            }
+        )
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("How much?")
+
+        self.assertEqual(decision.outcome, "clarify")
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.answer, "Which course or package do you mean?")
+        self.assertEqual(decision.source_ids, ())
+        self.assertEqual(llm.calls, 1)
+        self.assertIn(
+            "choose clarify even when no relevant context was retrieved",
+            llm.prompts[0],
+        )
+
+    async def test_amharic_clarification_uses_ethiopic_script(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM(
+            {
+                "outcome": "clarify",
+                "answer": "የትኛውን ኮርስ ማለትዎ ነው?",
+                "sources": [],
+                "language": "am",
+            }
+        )
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        decision = await responder.answer("Eshi mn ladrg ahun")
+
+        self.assertEqual(decision.outcome, "clarify")
+        self.assertEqual(decision.language, "am")
+        self.assertRegex(decision.answer, r"[\u1200-\u137f]")
+
+    async def test_clear_unsupported_question_escalates_without_answering(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM(
+            {
+                "outcome": "escalate",
+                "answer": "[ESCALATE]",
+                "sources": [],
+                "language": "en",
+            }
+        )
+        responder = AntiHallucination(
+            llm,
+            rag,
+            {"fallback_messages": {"en": "Our team will check."}},
+            0.35,
+            5,
+        )
+
+        decision = await responder.answer("Can you arrange a scholarship for me?")
+
+        self.assertEqual(decision.outcome, "escalate")
+        self.assertTrue(decision.escalate)
+        self.assertEqual(decision.answer, "Our team will check.")
+        self.assertEqual(decision.reason, "llm_returned_escalate")
+
+    async def test_payment_verification_cannot_be_routed_to_clarification(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM(
+            {
+                "outcome": "clarify",
+                "answer": "Which transaction are you asking about?",
+                "sources": [],
+                "language": "en",
+            }
+        )
+        responder = AntiHallucination(
+            llm,
+            rag,
+            {"fallback_messages": {"en": "Our team will check."}},
+            0.35,
+            5,
+        )
+
+        decision = await responder.answer("Can you verify my payment receipt?")
+
+        self.assertEqual(decision.outcome, "escalate")
+        self.assertEqual(decision.reason, "human_verification_required")
+
+    async def test_clarify_cannot_bypass_answer_citation_or_fact_guards(self) -> None:
+        unsafe_clarifications = (
+            {
+                "outcome": "clarify",
+                "answer": "The package costs 500 birr. Which one do you mean?",
+                "sources": [],
+                "language": "en",
+            },
+            {
+                "outcome": "clarify",
+                "answer": "Which course do you mean?",
+                "sources": ["unverified:0"],
+                "language": "en",
+            },
+            {
+                "outcome": "clarify",
+                "answer": "Which package, our prices vary?",
+                "sources": [],
+                "language": "en",
+            },
+        )
+        for result in unsafe_clarifications:
+            with self.subTest(result=result):
+                rag = FakeRAG(
+                    [{
+                        "id": "course:0",
+                        "title": "Courses",
+                        "text": "Verified course catalog.",
+                        "similarity": 0.8,
+                    }]
+                )
+                responder = AntiHallucination(
+                    FakeLLM(result),
+                    rag,
+                    {"fallback_messages": {"en": "Checking with the team."}},
+                    0.35,
+                    5,
+                )
+
+                decision = await responder.answer("How much?")
+
+                self.assertEqual(decision.outcome, "escalate")
+                self.assertTrue(decision.escalate)
+                self.assertEqual(decision.reason, "unsafe_clarification")
+
+        no_context_responder = AntiHallucination(
+            FakeLLM({
+                "outcome": "answer",
+                "answer": "The course costs 500 birr.",
+                "sources": ["fake:0"],
+                "language": "en",
+            }),
+            FakeRAG([]),
+            {},
+            0.35,
+            5,
+        )
+        ungrounded = await no_context_responder.answer("How much?")
+        self.assertEqual(ungrounded.outcome, "escalate")
+        self.assertEqual(ungrounded.reason, "no_retrieved_chunks")
 
     async def test_logs_escalation_when_model_requests_handoff_without_customer_text(self) -> None:
         rag = FakeRAG(

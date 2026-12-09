@@ -31,6 +31,8 @@ from telegram_client.humanizer import MessageDebouncer, simulate_typing
 
 logger = logging.getLogger(__name__)
 
+_MAX_CONSECUTIVE_CLARIFICATIONS = 2
+
 
 class UserBot:
     def __init__(
@@ -122,8 +124,13 @@ class UserBot:
         except Exception:
             pass
 
-        if await self.database.is_paused(chat_id):
-            logger.info("Chat %s is paused (human takeover active), skipping AI", chat_id)
+        pause_reason = await self._get_pause_reason(chat_id)
+        if pause_reason:
+            logger.info(
+                "Chat %s is paused reason=%s, skipping AI",
+                chat_id,
+                pause_reason,
+            )
             return
 
         # Debounce: wait for the user to finish typing multiple messages
@@ -163,7 +170,13 @@ class UserBot:
         If UNKNOWN    → send a holding reply and report to admin
         If ERROR      → send a safe holding reply and report to admin
         """
-        if await self.database.is_paused(chat_id):
+        pause_reason = await self._get_pause_reason(chat_id)
+        if pause_reason:
+            logger.info(
+                "Skipping AI for paused chat %s reason=%s",
+                chat_id,
+                pause_reason,
+            )
             return
 
         try:
@@ -181,14 +194,26 @@ class UserBot:
                     conversation_history=conversation_history,
                 )
             except Exception:
-                if await self.database.is_paused(chat_id):
+                pause_reason = await self._get_pause_reason(chat_id)
+                if pause_reason:
                     logger.info(
-                        "Discarding failed AI result for chat %s after human takeover",
+                        "Discarding failed AI result for chat %s reason=%s",
                         chat_id,
+                        pause_reason,
                     )
                     return
+                logger.warning(
+                    "Chat %s turn outcome=escalate reason=llm_or_rag_error",
+                    chat_id,
+                )
                 logger.exception("LLM/RAG service failed for chat %s", chat_id)
-                await self._track_question(chat_id, question, is_answered=False, is_flagged=True)
+                await self._track_question(
+                    chat_id,
+                    question,
+                    is_answered=False,
+                    answer_summary="escalate: llm_or_rag_error",
+                    is_flagged=True,
+                )
                 await self._report_unknown(
                     chat_id,
                     question,
@@ -199,24 +224,101 @@ class UserBot:
                 )
                 return
 
-            if await self.database.is_paused(chat_id):
+            pause_reason = await self._get_pause_reason(chat_id)
+            if pause_reason:
                 logger.info(
-                    "Discarding AI result for chat %s after human takeover",
+                    "Discarding AI result for chat %s reason=%s",
                     chat_id,
+                    pause_reason,
                 )
                 return
 
+            outcome = getattr(decision, "outcome", None)
             if decision.escalate:
+                outcome = "escalate"
+            elif outcome not in {"answer", "clarify", "escalate"}:
+                outcome = "answer"
+            reason = getattr(decision, "reason", "") or {
+                "answer": "grounded_response",
+                "clarify": "intent_unclear",
+                "escalate": "grounding_or_scope_check_failed",
+            }[outcome]
+
+            if outcome == "clarify":
+                clarification_count = await self.database.get_clarification_count(chat_id)
+                if clarification_count >= _MAX_CONSECUTIVE_CLARIFICATIONS:
+                    logger.info(
+                        "Chat %s turn outcome=escalate reason=clarification_limit count=%d",
+                        chat_id,
+                        clarification_count + 1,
+                    )
+                    await self._track_question(
+                        chat_id,
+                        question,
+                        is_answered=False,
+                        answer_summary="escalate: clarification_limit",
+                        is_flagged=True,
+                    )
+                    await self._report_unknown(
+                        chat_id,
+                        question,
+                        reason="Repeated clarification limit reached.",
+                        holding_message=self.responder.fallback(decision.language),
+                    )
+                    return
+
+                sent = await self._send_ai(
+                    chat_id,
+                    decision.answer,
+                    skip_if_paused=True,
+                )
+                if not sent:
+                    return
+                clarification_count = await self.database.increment_clarification_count(
+                    chat_id
+                )
+                logger.info(
+                    "Chat %s turn outcome=clarify reason=%s count=%d",
+                    chat_id,
+                    reason,
+                    clarification_count,
+                )
+                await self._track_question(
+                    chat_id,
+                    question,
+                    is_answered=False,
+                    answer_summary=f"clarify: {decision.answer}",
+                    is_flagged=False,
+                )
+                return
+
+            if outcome == "escalate" or decision.escalate:
+                logger.info(
+                    "Chat %s turn outcome=escalate reason=%s",
+                    chat_id,
+                    reason,
+                )
                 # AI does NOT know the answer → send a holding reply and report admin
-                await self._track_question(chat_id, question, is_answered=False, is_flagged=True)
+                await self._track_question(
+                    chat_id,
+                    question,
+                    is_answered=False,
+                    answer_summary=f"escalate: {reason}",
+                    is_flagged=True,
+                )
                 await self._report_unknown(
                     chat_id,
                     question,
-                    reason=None,
+                    reason=decision.reason or "Grounding or scope validation failed.",
                     holding_message=decision.answer,
                 )
                 return
 
+            logger.info(
+                "Chat %s turn outcome=answer reason=%s",
+                chat_id,
+                reason,
+            )
             if self.settings.approval_required:
                 # Staff-approval mode: queue draft in dashboard, notify admin
                 feedback_id = await self.database.add_feedback(
@@ -240,6 +342,7 @@ class UserBot:
             )
             if not sent:
                 return
+            await self.database.reset_clarification_count(chat_id)
             await self._track_question(
                 chat_id,
                 question,
@@ -255,6 +358,12 @@ class UserBot:
         except Exception:
             logger.exception("Unexpected error processing chat %s", chat_id)
 
+    async def _get_pause_reason(self, chat_id: int) -> str | None:
+        get_pause_reason = getattr(self.database, "get_pause_reason", None)
+        if get_pause_reason is not None:
+            return await get_pause_reason(chat_id)
+        return "paused" if await self.database.is_paused(chat_id) else None
+
     # ─────────────────────────────────────────────────────────────
     # Sending helpers
     # ─────────────────────────────────────────────────────────────
@@ -269,10 +378,14 @@ class UserBot:
         """Send an AI-generated reply, simulating realistic human typing."""
         chat = self._chat_entities.get(chat_id, chat_id)
         await simulate_typing(self.client, chat, text)
-        if skip_if_paused and await self.database.is_paused(chat_id):
+        pause_reason = (
+            await self._get_pause_reason(chat_id) if skip_if_paused else None
+        )
+        if pause_reason:
             logger.info(
-                "Discarding AI reply to chat %s after human takeover during typing",
+                "Discarding AI reply to chat %s reason=%s during typing",
                 chat_id,
+                pause_reason,
             )
             return False
         marker = (chat_id, text)

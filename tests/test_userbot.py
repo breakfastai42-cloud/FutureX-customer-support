@@ -1,9 +1,40 @@
 import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from database.db import Database
 from telegram_client.userbot import UserBot
+
+
+def create_processing_bot(database: Database, decision: SimpleNamespace) -> UserBot:
+    bot = UserBot.__new__(UserBot)
+    bot._chat_processing_locks = {}
+    bot._chat_entities = {}
+    bot._managed_outgoing = {}
+    bot.settings = SimpleNamespace(approval_required=False)
+    bot.database = database
+    bot.learning = SimpleNamespace(log_message=AsyncMock())
+    bot.client = SimpleNamespace(
+        get_entity=AsyncMock(
+            return_value=SimpleNamespace(
+                first_name="Student",
+                last_name="",
+                username="student",
+            )
+        )
+    )
+    bot.responder = SimpleNamespace(
+        answer=AsyncMock(return_value=decision),
+        fallback=lambda language: "Our team will check.",
+    )
+    bot._send_ai = AsyncMock(return_value=True)
+    bot._send_holding_message = AsyncMock(return_value=True)
+    bot._notify_saved_messages = AsyncMock()
+    bot._track_question = AsyncMock()
+    return bot
 
 
 class FakeDatabase:
@@ -108,6 +139,38 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         bot.debouncer.add.assert_awaited_once()
         self.assertEqual(bot.learning.record_incoming_message.await_count, 2)
 
+    async def test_paused_incoming_event_logs_actual_pause_reason(self) -> None:
+        from telethon.tl.types import InputPeerUser
+
+        peer = InputPeerUser(user_id=123, access_hash=456)
+        bot = UserBot.__new__(UserBot)
+        bot._chat_entities = {}
+        bot._managed_outgoing = {}
+        bot._get_own_id = AsyncMock(return_value=999)
+        bot.client = SimpleNamespace(send_read_acknowledge=AsyncMock())
+        bot.database = SimpleNamespace(
+            get_pause_reason=AsyncMock(return_value="escalation"),
+            is_paused=AsyncMock(return_value=True),
+        )
+        bot.learning = SimpleNamespace(
+            record_incoming_message=AsyncMock(return_value=88),
+        )
+        bot.debouncer = SimpleNamespace(add=AsyncMock())
+        event = SimpleNamespace(
+            is_private=True,
+            chat_id=123,
+            id=456,
+            raw_text="Hello",
+            get_input_chat=AsyncMock(return_value=peer),
+        )
+
+        with self.assertLogs("telegram_client.userbot", level="INFO") as captured:
+            await bot.on_incoming(event)
+
+        self.assertIn("reason=escalation", "\n".join(captured.output))
+        self.assertNotIn("human takeover active", "\n".join(captured.output))
+        bot.debouncer.add.assert_not_awaited()
+
     async def test_slow_processing_is_serialized_per_chat(self) -> None:
         bot = UserBot.__new__(UserBot)
         bot._chat_processing_locks = {}
@@ -116,6 +179,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
             is_paused=AsyncMock(return_value=False),
             has_outgoing_message=AsyncMock(return_value=False),
             get_recent_messages=AsyncMock(return_value=[]),
+            reset_clarification_count=AsyncMock(),
         )
         active = 0
         maximum_active = 0
@@ -153,6 +217,7 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
             is_paused=AsyncMock(side_effect=[False, True]),
             has_outgoing_message=AsyncMock(return_value=False),
             get_recent_messages=AsyncMock(return_value=[]),
+            reset_clarification_count=AsyncMock(),
         )
         bot.responder = SimpleNamespace(
             answer=AsyncMock(
@@ -178,15 +243,120 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
         bot._chat_entities = {}
         bot._managed_outgoing = {}
         bot.client = SimpleNamespace(send_message=AsyncMock())
-        bot.database = SimpleNamespace(is_paused=AsyncMock(return_value=True))
+        bot.database = SimpleNamespace(
+            get_pause_reason=AsyncMock(return_value="escalation"),
+            is_paused=AsyncMock(return_value=True),
+        )
         bot.learning = SimpleNamespace(log_message=AsyncMock())
 
-        with patch("telegram_client.userbot.simulate_typing", new_callable=AsyncMock):
+        with (
+            patch("telegram_client.userbot.simulate_typing", new_callable=AsyncMock),
+            self.assertLogs("telegram_client.userbot", level="INFO") as captured,
+        ):
             sent = await bot._send_ai(123, "Grounded answer", skip_if_paused=True)
 
         self.assertFalse(sent)
         bot.client.send_message.assert_not_awaited()
         bot.learning.log_message.assert_not_awaited()
+        self.assertIn("reason=escalation", "\n".join(captured.output))
+        self.assertNotIn("human takeover", "\n".join(captured.output))
+
+    async def test_vague_turn_sends_clarification_without_escalating_or_pausing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Database(Path(temp_dir) / "test.sqlite3")
+            await database.initialize()
+            bot = create_processing_bot(
+                database,
+                SimpleNamespace(
+                    answer="Which course or package do you mean?",
+                    outcome="clarify",
+                    reason="intent_unclear",
+                    escalate=False,
+                    language="en",
+                ),
+            )
+
+            await bot.process_message(123, "How much?")
+
+            self.assertEqual(await database.list_escalations(), [])
+            self.assertFalse(await database.is_paused(123))
+            self.assertEqual(await database.get_clarification_count(123), 1)
+            bot._send_ai.assert_awaited_once_with(
+                123,
+                "Which course or package do you mean?",
+                skip_if_paused=True,
+            )
+            bot._notify_saved_messages.assert_not_awaited()
+            bot._track_question.assert_awaited_once()
+            self.assertFalse(bot._track_question.await_args.kwargs["is_flagged"])
+            self.assertTrue(
+                bot._track_question.await_args.kwargs["answer_summary"].startswith(
+                    "clarify:"
+                )
+            )
+            await database.close()
+
+    async def test_unsupported_clear_turn_escalates_sends_holding_and_pauses(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Database(Path(temp_dir) / "test.sqlite3")
+            await database.initialize()
+            bot = create_processing_bot(
+                database,
+                SimpleNamespace(
+                    answer="Our team will check.",
+                    outcome="escalate",
+                    reason="llm_returned_escalate",
+                    escalate=True,
+                    language="en",
+                ),
+            )
+
+            await bot.process_message(123, "Can you design a logo for me?")
+
+            escalations = await database.list_escalations()
+            self.assertEqual(len(escalations), 1)
+            self.assertTrue(await database.is_paused(123))
+            bot._send_holding_message.assert_awaited_once_with(
+                123, "Our team will check."
+            )
+            bot._notify_saved_messages.assert_awaited_once()
+            bot._track_question.assert_awaited_once()
+            self.assertTrue(bot._track_question.await_args.kwargs["is_flagged"])
+            self.assertTrue(
+                bot._track_question.await_args.kwargs["answer_summary"].startswith(
+                    "escalate:"
+                )
+            )
+            await database.close()
+
+    async def test_third_consecutive_clarification_escalates_and_resets_count(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Database(Path(temp_dir) / "test.sqlite3")
+            await database.initialize()
+            await database.increment_clarification_count(123)
+            await database.increment_clarification_count(123)
+            bot = create_processing_bot(
+                database,
+                SimpleNamespace(
+                    answer="Which course or package do you mean?",
+                    outcome="clarify",
+                    reason="intent_unclear",
+                    escalate=False,
+                    language="en",
+                ),
+            )
+
+            await bot.process_message(123, "Still unclear")
+
+            self.assertEqual(len(await database.list_escalations()), 1)
+            self.assertTrue(await database.is_paused(123))
+            self.assertEqual(await database.get_clarification_count(123), 0)
+            bot._send_ai.assert_not_awaited()
+            bot._send_holding_message.assert_awaited_once_with(
+                123, "Our team will check."
+            )
+            bot._notify_saved_messages.assert_awaited_once()
+            await database.close()
 
 
 if __name__ == "__main__":

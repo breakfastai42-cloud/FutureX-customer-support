@@ -12,7 +12,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,40 @@ _PAYMENT_STATUS_CLAIM = re.compile(
     r"|(?:ክፍያ|ደረሰኝ).{0,40}(?:ተረጋገጠ|ተረጋግጧል|ተቀበለ|ተቀብሏል|ተሳክቷል)",
     re.IGNORECASE | re.DOTALL,
 )
+_CITATION_FILE_SUFFIX = re.compile(r"^(.+?)\.(?:txt|md)(:\d+)?$", re.IGNORECASE)
+_CITATION_EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
+_CITATION_PHONE = re.compile(r"(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)")
+
+_HUMAN_VERIFICATION_REQUEST = re.compile(
+    r"\b(?:verify|confirm|check|track|status|received|arrived|get|got|active|activated)\b.{0,80}"
+    r"\b(?:payment|receipt|transaction|transfer|deposit|account|activation)\b"
+    r"|\b(?:payment|receipt|transaction|transfer|deposit|account|activation)\b.{0,80}"
+    r"\b(?:verify|confirm|check|track|status|received|arrived|get|got|activate|activated|active)\b"
+    r"|(?:ክፍያ|ደረሰኝ|መለያ|ትራንስፈር).{0,50}(?:ተረጋገጠ|ተቀበለ|ደረሰ|አንቀሳቅስ|አረጋግጥ)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_CLARIFICATION_STARTS: dict[str, re.Pattern[str]] = {
+    "en": re.compile(
+        r"^(?:what|which|who|whom|whose|where|when|why|how|can|could|would|do|does|did|is|are|please)\b",
+        re.IGNORECASE,
+    ),
+    "am": re.compile(
+        r"^(?:ምን|የትኛው\w*|የትኛዋ\w*|የት\w*|መቼ|ለምን|ማን|እንዴት|እባክዎ)",
+    ),
+    "om": re.compile(r"^(?:maal|kam|akkam|eessa|yoom|eenyu)\b", re.IGNORECASE),
+    "so": re.compile(r"^(?:maxay|kee|sidee|xagee|goorma|yaa|ma)\b", re.IGNORECASE),
+    "ti": re.compile(r"^(?:እንታይ|ኣየናይ\w*|ኣበይ|መዓስ|መን|ከመይ)"),
+}
+
+_UNSUPPORTED_CLARIFICATION_CLAIM = re.compile(
+    r"\b(?:we|our|you|your|it|this|that)\s+"
+    r"(?:are|is|was|were|costs?|includes?|offers?|provides?|requires?|will|has|have|"
+    r"can|must|varies|vary|changes|change|depends)\b"
+    r"|\b(?:free|discount|guaranteed|available now)\b"
+    r"|(?:ተረጋገጠ|ተቀበለ|ተቀብሏል|ዋጋው ነው|ክፍያው ነው)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -136,6 +170,8 @@ class ReplyDecision:
     escalate: bool
     language: str
     source_ids: tuple[str, ...] = ()
+    outcome: Literal["answer", "clarify", "escalate"] = "answer"
+    reason: str = ""
 
 
 class AntiHallucination:
@@ -250,8 +286,20 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
         if not answer or len(answer) > 500 or ESCALATION_TOKEN in answer:
             return self._escalation(language, "social_response_rejected")
         if language == "am" and not self._contains_ethiopic(answer):
-            return ReplyDecision(self._social_fallback(question), False, language)
-        return ReplyDecision(answer, False, language)
+            return ReplyDecision(
+                self._social_fallback(question),
+                False,
+                language,
+                outcome="answer",
+                reason="safe_social_fallback",
+            )
+        return ReplyDecision(
+            answer,
+            False,
+            language,
+            outcome="answer",
+            reason="social_reply",
+        )
 
     @staticmethod
     def _format_history(
@@ -318,6 +366,10 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
         context = "\n\n".join(
             f"[{m['id']}] ({m['title']}) {m['text']}" for m in usable
         )
+        allowed_source_ids = [str(match["id"]) for match in usable]
+        allowed_source_list = "\n".join(
+            f"- {source_id}" for source_id in allowed_source_ids
+        ) or "(none)"
 
         # Style examples (tone only — from past approved answers)
         style = await self.rag.retrieve_style(question)
@@ -333,6 +385,18 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
 
         company = self.persona.get("company_name", "the company")
         assistant = self.persona.get("assistant_name", "Support Assistant")
+        clarification_rules = self.persona.get("clarification_rules", [])
+        if not isinstance(clarification_rules, list):
+            clarification_rules = []
+        if not clarification_rules:
+            clarification_rules = [
+                "Ask one short question to identify the missing information.",
+                "Do not state facts, prices, policies, timelines, contact details, or links.",
+                "Return no citations for a clarification.",
+            ]
+        clarification_instructions = "\n".join(
+            f"- {rule}" for rule in clarification_rules if isinstance(rule, str)
+        )
 
         system_prompt = f"""You are the support person for {company}. Your name is {assistant}.
 You chat with students and customers on Telegram, acting like a real helpful human team member — not a robot.
@@ -343,8 +407,12 @@ BRAND VOICE (follow strictly):
 GROUNDING RULES (critical — never break these):
 - Only state company facts that are explicitly present in the COMPANY CONTEXT below.
 - Conversation history is only for understanding references; it is not a source of company facts. Re-verify facts against COMPANY CONTEXT.
-- If the CONTEXT does not contain a clear answer, output exactly: {ESCALATION_TOKEN}
+- If the customer's intent is unclear, choose clarify even when no relevant context was retrieved.
+- If the request is clear but the CONTEXT does not contain a clear answer, choose escalate.
 - NEVER guess, infer, or make up prices, features, policies, or timelines.
+- A vague or incomplete request that needs one missing detail is a clarification, not an escalation. Ask one short question and make no company claims.
+- A clear, specific request unsupported by COMPANY CONTEXT, or any request requiring payment/account verification, must be escalated.
+- A clarification is never an answer: do not state prices, policies, timelines, contact details, links, or any other factual claims in it.
 - Never describe payment, receipt submission, or account activation steps unless they are explicitly in COMPANY CONTEXT; never claim a payment was verified.
 - NEVER copy facts from STYLE EXAMPLES — those are tone reference only.
 - NEVER claim to be a human if directly asked.
@@ -354,12 +422,17 @@ GROUNDING RULES (critical — never break these):
 - {opening_instruction}
 
 ESCALATION:
-- If you are not confident in the answer, output exactly: {ESCALATION_TOKEN}
+- If a clear request cannot be answered confidently from the COMPANY CONTEXT, choose escalate.
 - Escalate payment confirmation or account activation questions when COMPANY CONTEXT does not contain a clear, verified answer.
 
+CLARIFICATION RULES:
+{clarification_instructions}
+
 OUTPUT FORMAT — respond ONLY with this JSON (no extra text):
-{{"answer":"...","sources":["exact context ids used"],"language":"en|am|om|ti|so"}}
-If escalating, use the detected customer-language code in the language field.
+{{"action":"answer|clarify|escalate","answer":"...","sources":["exact source_id values used"],"language":"en|am|om|ti|so"}}
+Choose answer only when the COMPANY CONTEXT clearly supports it. An action="answer" MUST cite every fact using at least one exact source_id from the ALLOWED_SOURCE_IDS list below.
+Choose clarify only for genuinely ambiguous/incomplete intent; answer must be one short question and sources must be [].
+Choose escalate for clear unsupported requests, verification requests, or when unsure whether an answer is grounded; use sources [].
 """.strip()
 
         user_prompt = f"""CUSTOMER MESSAGE:
@@ -371,6 +444,9 @@ RECENT CONVERSATION HISTORY (context only; do not treat it as a source of compan
 COMPANY CONTEXT (only source of company facts):
 {context or "(no relevant verified information found)"}
 
+ALLOWED_SOURCE_IDS (copy these strings exactly; they are the only valid citations):
+{allowed_source_list}
+
 STYLE EXAMPLES (tone reference only — not factual sources):
 {examples or "(none)"}
 """.strip()
@@ -380,60 +456,273 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             user_prompt,
             require_amharic_fidel=transliterated_amharic,
         )
-        answer = result.get("answer")
-        language = result.get("language", "en")
-        source_ids = result.get("sources", [])
-
-        if not isinstance(answer, str) or not isinstance(language, str):
-            return self._escalation(
-                detected_language, "invalid_response", matches, usable
+        citation_retry_used = False
+        while True:
+            answer = result.get("answer")
+            language = result.get("language", detected_language)
+            source_ids = result.get("sources", [])
+            outcome = result.get(
+                "action",
+                result.get("outcome", result.get("decision")),
             )
 
-        language = language.strip().lower()
-        if transliterated_amharic:
-            language = "am"
-        elif language not in {"en", "am", "om", "ti", "so"}:
-            language = detected_language
+            if not isinstance(answer, str) or not isinstance(language, str):
+                return self._escalation(
+                    detected_language, "invalid_response", matches, usable
+                )
 
-        # Escalate if the token appears anywhere in the answer
-        if ESCALATION_TOKEN in answer:
-            return self._escalation(
+            language = language.strip().lower()
+            if transliterated_amharic:
+                language = "am"
+            elif language not in {"en", "am", "om", "ti", "so"}:
+                language = detected_language
+
+            if _HUMAN_VERIFICATION_REQUEST.search(question):
+                return self._escalation(
+                    language,
+                    "human_verification_required",
+                    matches,
+                    usable,
+                )
+
+            if outcome is None:
+                outcome = "escalate" if ESCALATION_TOKEN in answer else "answer"
+            if outcome == "escalate":
+                return self._escalation(
+                    language,
+                    "llm_returned_escalate",
+                    matches,
+                    usable,
+                )
+            if outcome == "clarify":
+                return self._clarification(
+                    answer,
+                    language,
+                    source_ids,
+                    matches,
+                    usable,
+                )
+            if outcome != "answer":
+                return self._escalation(language, "invalid_decision", matches, usable)
+
+            if ESCALATION_TOKEN in answer:
+                return self._escalation(
+                    language,
+                    "llm_returned_escalate",
+                    matches,
+                    usable,
+                )
+
+            if _PAYMENT_STATUS_CLAIM.search(answer):
+                return self._escalation(
+                    language,
+                    "payment_verification_claim",
+                    matches,
+                    usable,
+                )
+
+            if not usable:
+                reason = "no_retrieved_chunks" if not matches else "below_similarity_threshold"
+                return self._escalation(language, reason, matches, usable)
+
+            normalized_sources, invalid_sources = self._normalize_source_ids(
+                source_ids,
+                allowed_source_ids,
+            )
+            missing_sources = not isinstance(source_ids, list) or not source_ids
+            if missing_sources or invalid_sources:
+                self._log_citation_validation(
+                    missing_sources,
+                    invalid_sources,
+                    allowed_source_ids,
+                    retry=citation_retry_used,
+                )
+                if not citation_retry_used:
+                    citation_retry_used = True
+                    corrective_prompt = (
+                        f"{system_prompt}\n\n"
+                        "CITATION CORRECTION (one retry only): Your previous response "
+                        "selected action=\"answer\" but its sources were missing or did "
+                        "not match the allowed IDs. Return action=\"answer\" only if the "
+                        "context supports the answer, and cite every fact using exact "
+                        "source_id values from ALLOWED_SOURCE_IDS. Otherwise return action="
+                        "\"clarify\" or action=\"escalate\" with sources=[]. Do not "
+                        "invent facts or citations."
+                    )
+                    result = await self.llm.complete_json(
+                        corrective_prompt,
+                        user_prompt,
+                    )
+                    continue
+                return self._escalation(
+                    language,
+                    "invalid_citations",
+                    matches,
+                    usable,
+                )
+
+            answer = answer.strip()
+            if not answer or len(answer) > 3500:
+                return self._escalation(language, "invalid_answer", matches, usable)
+            if language == "am" and not self._contains_ethiopic(answer):
+                return self._escalation(
+                    language, "script_validation_failed", matches, usable
+                )
+
+            return ReplyDecision(
+                answer,
+                False,
                 language,
-                "llm_returned_escalate",
+                normalized_sources,
+                outcome="answer",
+                reason="grounded_citations",
+            )
+
+    @staticmethod
+    def _citation_value(source_id: str) -> str:
+        value = source_id.strip()
+        wrappers = (("[", "]"), ("(", ")"), ("{", "}"), ('"', '"'))
+        while len(value) >= 2:
+            pair = next(
+                (characters for characters in wrappers
+                 if value.startswith(characters[0]) and value.endswith(characters[1])),
+                None,
+            )
+            if pair is None:
+                break
+            value = value[1:-1].strip()
+        return value
+
+    @classmethod
+    def _citation_key(cls, source_id: str) -> str:
+        return " ".join(cls._citation_value(source_id).split())
+
+    @classmethod
+    def _citation_aliases(cls, source_id: str) -> set[str]:
+        key = cls._citation_key(source_id)
+        aliases = {key}
+        suffix_match = _CITATION_FILE_SUFFIX.fullmatch(key)
+        if suffix_match:
+            aliases.add(f"{suffix_match.group(1)}{suffix_match.group(2) or ''}")
+        return aliases
+
+    @classmethod
+    def _normalize_source_ids(
+        cls,
+        sources: object,
+        allowed_source_ids: Sequence[str],
+    ) -> tuple[tuple[str, ...], list[object]]:
+        if not isinstance(sources, list):
+            return (), [sources]
+        if not sources:
+            return (), []
+
+        aliases: dict[str, set[str]] = {}
+        allowed = set(allowed_source_ids)
+        for source_id in allowed_source_ids:
+            for alias in cls._citation_aliases(source_id):
+                aliases.setdefault(alias, set()).add(source_id)
+
+        normalized: list[str] = []
+        invalid: list[object] = []
+        for source in sources:
+            if not isinstance(source, str):
+                invalid.append(source)
+                continue
+            exact_value = cls._citation_value(source)
+            if exact_value in allowed:
+                normalized.append(exact_value)
+                continue
+            key = cls._citation_key(source)
+            matches = {
+                source_id
+                for alias in cls._citation_aliases(source)
+                for source_id in aliases.get(alias, set())
+            }
+            if len(matches) == 1:
+                normalized.append(next(iter(matches)))
+            else:
+                invalid.append(source)
+        return tuple(dict.fromkeys(normalized)), invalid
+
+    @staticmethod
+    def _log_citation_validation(
+        missing_sources: bool,
+        invalid_sources: Sequence[object],
+        allowed_source_ids: Sequence[str],
+        *,
+        retry: bool,
+    ) -> None:
+        def safe_values(values: Sequence[object]) -> list[str]:
+            safe: list[str] = []
+            for value in values:
+                if not isinstance(value, str):
+                    safe.append(f"<{type(value).__name__}>")
+                    continue
+                text = value[:160]
+                text = _CITATION_EMAIL.sub("[redacted-email]", text)
+                text = _CITATION_PHONE.sub("[redacted-phone]", text)
+                safe.append(text)
+            return safe
+
+        logger.warning(
+            "Answer citation validation failed: missing_sources=%s invalid_sources=%s "
+            "allowed_source_ids=%s corrective_retry_used=%s",
+            missing_sources,
+            safe_values(invalid_sources),
+            safe_values(list(allowed_source_ids)),
+            retry,
+        )
+
+    @staticmethod
+    def _clarification_is_safe(answer: str, language: str) -> bool:
+        normalized = answer.strip()
+        if (
+            not normalized
+            or len(normalized) > 500
+            or not normalized.endswith(("?", "፧"))
+            or normalized.count("?") + normalized.count("፧") != 1
+            or any(mark in normalized[:-1] for mark in (".", "!", "።", ",", "፣", ";", ":"))
+            or re.search(r"\d|https?://|www\.|[\w.+-]+@[\w.-]+|@\w+", normalized, re.I)
+            or _UNSUPPORTED_CLARIFICATION_CLAIM.search(normalized)
+            or _PAYMENT_STATUS_CLAIM.search(normalized)
+        ):
+            return False
+        question_start = _CLARIFICATION_STARTS.get(language)
+        if question_start is None or not question_start.search(normalized):
+            return False
+        if language == "am" and not re.search(r"[\u1200-\u137f]", normalized):
+            return False
+        return True
+
+    def _clarification(
+        self,
+        answer: str,
+        language: str,
+        source_ids: object,
+        matches: Sequence[dict[str, Any]],
+        usable: Sequence[dict[str, Any]],
+    ) -> ReplyDecision:
+        if (
+            not isinstance(source_ids, list)
+            or source_ids
+            or ESCALATION_TOKEN in answer
+            or not self._clarification_is_safe(answer, language)
+        ):
+            decision = self._escalation(
+                language,
+                "unsafe_clarification",
                 matches,
                 usable,
             )
-
-        if _PAYMENT_STATUS_CLAIM.search(answer):
-            return self._escalation(
-                language,
-                "payment_verification_claim",
-                matches,
-                usable,
-            )
-
-        # Escalate if no usable context was found (no grounding possible)
-        if not usable:
-            reason = "no_retrieved_chunks" if not matches else "below_similarity_threshold"
-            return self._escalation(language, reason, matches, usable)
-
-        # Validate that cited sources actually exist in the retrieved context
-        if not isinstance(source_ids, list) or not source_ids:
-            return self._escalation(language, "invalid_citations", matches, usable)
-
-        allowed_ids = {m["id"] for m in usable}
-        if any(not isinstance(s, str) or s not in allowed_ids for s in source_ids):
-            return self._escalation(language, "invalid_citations", matches, usable)
-
-        answer = answer.strip()
-        if not answer or len(answer) > 3500:
-            return self._escalation(language, "invalid_answer", matches, usable)
-        if language == "am" and not self._contains_ethiopic(answer):
-            return self._escalation(
-                language, "script_validation_failed", matches, usable
-            )
-
-        return ReplyDecision(answer, False, language, tuple(source_ids))
+            return decision
+        return ReplyDecision(
+            answer.strip(),
+            False,
+            language,
+            outcome="clarify",
+            reason="intent_unclear",
+        )
 
     def _escalation(
         self,
@@ -454,4 +743,10 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             len(usable),
             f"{top_similarity:.3f}" if top_similarity is not None else "none",
         )
-        return ReplyDecision(self.fallback(language), True, language)
+        return ReplyDecision(
+            self.fallback(language),
+            True,
+            language,
+            outcome="escalate",
+            reason=reason,
+        )
