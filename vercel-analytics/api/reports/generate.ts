@@ -8,7 +8,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
   if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
   if (!authorize(request, response, process.env.ANALYTICS_API_TOKEN)) return;
   try {
-    const report = await generateAndSaveWeeklyReport();
+    const report = await generateAndSaveWeeklyReport({ allowCurrentWeekFallback: true });
     return response.status(200).json({ report });
   } catch (error) {
     console.error("Weekly report generation failed", error);

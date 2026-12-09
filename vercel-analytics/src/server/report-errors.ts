@@ -1,4 +1,4 @@
-import { errorStatus } from "./db.js";
+import { databaseErrorMessage, errorStatus, isMissingTableError } from "./db.js";
 
 export function reportFailure(
   error: unknown,
@@ -8,7 +8,7 @@ export function reportFailure(
   if (name === "NoReportDataError") {
     return {
       status: 409,
-      message: "No student questions were recorded for the last complete week. Connect Telegram analytics ingestion and try again after new questions arrive.",
+      message: "No student questions were recorded yet. Connect Telegram analytics ingestion and try again after new questions arrive.",
     };
   }
   if (name === "GeminiNotConfiguredError") {
@@ -47,8 +47,8 @@ export function reportFailure(
       message: "Gemini returned an invalid report. Try again.",
     };
   }
-  if (name === "DatabaseNotConfiguredError") {
-    return { status: 503, message: "DATABASE_URL is not configured" };
+  if (name === "DatabaseNotConfiguredError" || isMissingTableError(error)) {
+    return { status: errorStatus(error), message: databaseErrorMessage(error, fallbackMessage) };
   }
   return { status: errorStatus(error), message: fallbackMessage };
 }

@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { authorize, methodNotAllowed } from "../src/server/auth.js";
-import { errorStatus, getSql } from "../src/server/db.js";
+import { databaseErrorMessage, errorStatus, getSql } from "../src/server/db.js";
 
 export default async function handler(request: VercelRequest, response: VercelResponse) {
   response.setHeader("Cache-Control", "no-store");
@@ -32,9 +32,8 @@ export default async function handler(request: VercelRequest, response: VercelRe
     return response.status(200).json({ reports });
   } catch (error) {
     console.error("Weekly reports API failed", error);
-    const configuredError = error instanceof Error && error.name === "DatabaseNotConfiguredError";
     return response.status(errorStatus(error)).json({
-      error: configuredError ? "DATABASE_URL is not configured" : "Could not load weekly reports",
+      error: databaseErrorMessage(error, "Could not load weekly reports"),
     });
   }
 }

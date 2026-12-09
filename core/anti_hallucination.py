@@ -177,7 +177,12 @@ _VAGUE_MESSAGES = frozenset(
         "eshi mn ladrg ahun",
     }
 )
-_KEYBOARD_SMASHES = ("asdf", "qwerty", "zxcv", "hjkl")
+_KEYBOARD_SMASHES = (
+    "asdf", "sdfg", "dfgh", "fghj", "ghjk", "hjkl",
+    "qwer", "wert", "erty", "rtyu", "tyui", "uiop",
+    "qwerty", "zxcv", "xcvb", "cvbn", "vbnm",
+)
+_SHORT_VOWELLESS_ALLOWLIST = frozenset({"https", "http", "www", "html", "pdf", "sms", "thx", "pls", "plz"})
 
 _UNSUPPORTED_CLARIFICATION_CLAIM = re.compile(
     r"\b(?:we|our|you|your|it|this|that)\s+"
@@ -254,23 +259,36 @@ class AntiHallucination:
             return "am"
         return "en"
 
-    @staticmethod
-    def _looks_like_gibberish(question: str) -> bool:
+    @classmethod
+    def _is_gibberish_word(cls, word: str) -> bool:
+        if not word.isascii():
+            return False
+        if any(pattern in word for pattern in _KEYBOARD_SMASHES):
+            return True
+        if re.search(r"([a-z])\1{3,}", word):
+            return True
+        vowels = sum(character in "aeiouy" for character in word)
+        if len(word) >= 5 and vowels == 0 and word not in _SHORT_VOWELLESS_ALLOWLIST:
+            return True
+        if len(word) >= 10:
+            consonant_runs = re.findall(r"[bcdfghjklmnpqrstvwxz]{4,}", word)
+            if vowels / len(word) <= 0.38 and bool(consonant_runs):
+                return True
+        return False
+
+    @classmethod
+    def _looks_like_gibberish(cls, question: str) -> bool:
         normalized = unicodedata.normalize("NFKC", question).casefold().strip()
         words = re.findall(r"[^\W\d_]+", normalized, flags=re.UNICODE)
         if not words:
             return True
+        if cls._is_amharic_transliteration(question):
+            return False
         if all(word.isascii() for word in words) and any(
             pattern in " ".join(words) for pattern in _KEYBOARD_SMASHES
         ):
             return True
-        if len(words) != 1 or not words[0].isascii() or len(words[0]) < 10:
-            return False
-
-        word = words[0]
-        vowels = sum(character in "aeiouy" for character in word)
-        consonant_runs = re.findall(r"[bcdfghjklmnpqrstvwxz]{4,}", word)
-        return vowels / len(word) <= 0.38 and bool(consonant_runs)
+        return all(word.isascii() and cls._is_gibberish_word(word) for word in words)
 
     @staticmethod
     def _is_vague_without_context(question: str) -> bool:

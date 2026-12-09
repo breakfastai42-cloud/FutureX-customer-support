@@ -682,6 +682,22 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(responder.language_for("hello"), "en")
 
+    async def test_gibberish_variants_clarify_without_escalating(self) -> None:
+        rag = FakeRAG([])
+        llm = FakeLLM({"action": "answer", "answer": "Should not be called", "sources": []})
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        for gibberish in ("ashhjhasahjdaha", "klsdjf", "ashhjhasahjdaha fghjkl", "zzzzzz", "???"):
+            with self.subTest(gibberish=gibberish):
+                decision = await responder.answer(gibberish)
+                self.assertFalse(decision.escalate)
+                self.assertEqual(decision.outcome, "clarify")
+                self.assertEqual(llm.calls, 0)
+
+        self.assertFalse(responder._looks_like_gibberish("registration"))
+        self.assertFalse(responder._looks_like_gibberish("strength"))
+        self.assertFalse(responder._looks_like_gibberish("eshi mn ladrg ahun"))
+
 
 if __name__ == "__main__":
     unittest.main()

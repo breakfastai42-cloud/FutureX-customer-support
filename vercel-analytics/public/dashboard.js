@@ -60,6 +60,7 @@
     const element = error ? $("#error-banner") : $("#setup-banner");
     element.textContent = message;
     element.classList.remove("hidden");
+    if (error) element.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
   function clearError() { $("#error-banner").classList.add("hidden"); }
   function tokenHeaders() {

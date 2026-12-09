@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { z } from "zod";
 import { authorize, methodNotAllowed } from "../src/server/auth.js";
-import { errorStatus, getSql } from "../src/server/db.js";
+import { databaseErrorMessage, errorStatus, getSql } from "../src/server/db.js";
 import { buildQuestionGroup, csvCell, resolveDateRange } from "../src/analytics.js";
 
 const questionInput = z.object({
@@ -127,12 +127,11 @@ export default async function handler(request: VercelRequest, response: VercelRe
     });
   } catch (error) {
     console.error("Student questions API failed", error);
-    const configuredError = error instanceof Error && error.name === "DatabaseNotConfiguredError";
     const status = error instanceof RangeError ? 400 : errorStatus(error);
     return response.status(status).json({
       error: error instanceof RangeError
         ? error.message
-        : configuredError ? "DATABASE_URL is not configured" : "Could not load student questions",
+        : databaseErrorMessage(error, "Could not load student questions"),
     });
   }
 }

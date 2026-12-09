@@ -53,7 +53,7 @@ class UserBot:
         self._managed_outgoing: dict[tuple[int, str], datetime] = {}
         self._analytics_ingest_url: str | None = None
         self._analytics_http: httpx.AsyncClient | None = None
-        analytics_url = (settings.analytics_ingest_url or "").strip()
+        analytics_url = (settings.analytics_ingest_url or "").strip().rstrip("/")
         analytics_token = settings.analytics_ingest_token.get_secret_value()
         if not analytics_url and not analytics_token:
             logger.info(

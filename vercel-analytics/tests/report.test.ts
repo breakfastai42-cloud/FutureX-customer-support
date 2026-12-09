@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectWeeklyData, generateWeeklyBrief } from "../src/server/report.ts";
 import { reportFailure } from "../src/server/report-errors.ts";
-import type { getSql } from "../src/server/db.js";
+import { databaseErrorMessage, errorStatus, getSql } from "../src/server/db.ts";
 
 const reportData: Parameters<typeof generateWeeklyBrief>[2] = {
   weekStart: "2026-11-23",
@@ -198,4 +198,23 @@ test("returns actionable report errors for missing data and Gemini outages", () 
   );
   assert.equal(unavailable.status, 503);
   assert.match(unavailable.message, /temporarily unavailable or its quota is exhausted/);
+
+  const missingTable = Object.assign(new Error('relation "student_questions" does not exist'), { code: "42P01" });
+  assert.equal(errorStatus(missingTable), 503);
+  assert.match(databaseErrorMessage(missingTable, "fallback"), /schema\.sql/);
+  assert.equal(reportFailure(missingTable, "fallback").status, 503);
+});
+
+test("collectWeeklyData supports current-week fallback when weekOffsetDays is 0", async () => {
+  const capturedBounds: string[] = [];
+  const sql = (async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+    capturedBounds.push(String(values[0]), String(values[1]));
+    return [{ total_questions: 0, unique_students: 0, open_questions: 0 }];
+  }) as unknown as ReturnType<typeof getSql>;
+
+  const data = await collectWeeklyData(sql, new Date("2026-12-09T10:00:00.000Z"), { weekOffsetDays: 0 });
+  assert.equal(data.weekStart, "2026-12-07");
+  assert.equal(data.weekEnd, "2026-12-13");
+  assert.equal(capturedBounds[0], "2026-12-07T00:00:00.000Z");
+  assert.equal(capturedBounds[1], "2026-12-14T00:00:00.000Z");
 });

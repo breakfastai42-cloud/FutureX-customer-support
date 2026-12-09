@@ -1,7 +1,9 @@
 import { getSql } from "./db.js";
 import { collectWeeklyData, generateWeeklyBrief } from "./report.js";
 
-export async function generateAndSaveWeeklyReport() {
+export async function generateAndSaveWeeklyReport(
+  options: { allowCurrentWeekFallback?: boolean } = {},
+) {
   const apiKeys = [
     process.env.GEMINI_API_KEY,
     process.env.GEMINI_API_KEY2,
@@ -29,7 +31,14 @@ export async function generateAndSaveWeeklyReport() {
     .map((model) => model.trim())
     .filter(Boolean);
   const sql = getSql();
-  const data = await collectWeeklyData(sql, new Date());
+  const now = new Date();
+  let data = await collectWeeklyData(sql, now);
+  if (options.allowCurrentWeekFallback && Number(data.totals.total_questions ?? 0) === 0) {
+    const currentWeekData = await collectWeeklyData(sql, now, { weekOffsetDays: 0 });
+    if (Number(currentWeekData.totals.total_questions ?? 0) > 0) {
+      data = currentWeekData;
+    }
+  }
   const brief = await generateWeeklyBrief(
     apiKeys,
     models,

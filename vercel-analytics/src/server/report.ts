@@ -27,9 +27,14 @@ function stringList(value: unknown, fallback: string[]): string[] {
   return items.slice(0, 8).map((item) => item.trim().slice(0, 500));
 }
 
-export async function collectWeeklyData(sql: ReportSql, now: Date) {
+export async function collectWeeklyData(
+  sql: ReportSql,
+  now: Date,
+  options: { weekOffsetDays?: number } = {},
+) {
+  const weekOffsetDays = options.weekOffsetDays ?? -7;
   const weekStart = startOfIsoWeek(now);
-  weekStart.setUTCDate(weekStart.getUTCDate() - 7);
+  weekStart.setUTCDate(weekStart.getUTCDate() + weekOffsetDays);
   const weekEnd = new Date(weekStart);
   weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
   const nextWeek = new Date(weekEnd);
