@@ -80,7 +80,7 @@ async function loadData() {
     });
     document.getElementById("escalations").innerHTML = escalations.map(item => `
       <article class="rounded border p-4">
-        <p class="text-xs text-slate-500">Escalation #${item.id} · chat ${item.chat_id}</p>
+        <p class="text-xs text-slate-500">Escalation #${item.id} · chat ${item.chat_id} · <span class="rounded bg-slate-200 px-2 py-0.5 font-medium text-slate-700">${esc(item.topic_category || "General")}</span></p>
         <p class="my-2 whitespace-pre-wrap">${esc(item.question)}</p>
         <textarea id="escalation-${item.id}" class="min-h-20 w-full rounded border p-2" placeholder="Human answer"></textarea>
         <label class="my-2 block text-sm"><input id="escalation-kb-${item.id}" type="checkbox"> Save this Q&amp;A to verified knowledge</label>
@@ -97,7 +97,7 @@ async function loadData() {
       </article>`).join("") || '<p class="text-slate-500">No chats are paused.</p>';
     document.getElementById("feedback").innerHTML = feedback.map(item => `
       <article class="rounded border p-4">
-        <p class="text-xs text-slate-500">Draft #${item.id} · chat ${item.chat_id}</p>
+        <p class="text-xs text-slate-500">Draft #${item.id} · chat ${item.chat_id} · <span class="rounded bg-slate-200 px-2 py-0.5 font-medium text-slate-700">${esc(item.topic_category || "General")}</span></p>
         <p class="mt-2 text-sm font-medium">Customer</p><p class="whitespace-pre-wrap">${esc(item.question)}</p>
         <p class="mt-2 text-sm font-medium">Suggested answer (edit before approval)</p>
         <textarea id="feedback-${item.id}" class="min-h-20 w-full rounded border p-2">${esc(item.answer)}</textarea>

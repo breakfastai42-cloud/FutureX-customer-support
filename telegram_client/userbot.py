@@ -24,7 +24,7 @@ import httpx
 from telethon import TelegramClient, events, hints
 
 from config.settings import Settings
-from core.anti_hallucination import AntiHallucination
+from core.anti_hallucination import AntiHallucination, classify_topic_category
 from core.learning_pipeline import LearningPipeline
 from database.db import Database
 from telegram_client.humanizer import MessageDebouncer, simulate_typing
@@ -236,6 +236,7 @@ class UserBot:
                         pause_reason,
                     )
                     return
+                topic_category = classify_topic_category(question)
                 logger.warning(
                     "Chat %s turn outcome=escalate reason=llm_or_rag_error",
                     chat_id,
@@ -247,6 +248,7 @@ class UserBot:
                     is_answered=False,
                     answer_summary="escalate: llm_or_rag_error",
                     is_flagged=True,
+                    topic_category=topic_category,
                 )
                 await self._report_unknown(
                     chat_id,
@@ -255,6 +257,7 @@ class UserBot:
                     holding_message=self.responder.fallback(
                         self.responder.language_for(question)
                     ),
+                    topic_category=topic_category,
                 )
                 return
 
@@ -277,6 +280,9 @@ class UserBot:
                 "clarify": "intent_unclear",
                 "escalate": "grounding_or_scope_check_failed",
             }[outcome]
+            topic_category = getattr(decision, "topic_category", None) or classify_topic_category(
+                question
+            )
 
             if outcome == "clarify":
                 sent = await self._send_ai(
@@ -297,6 +303,7 @@ class UserBot:
                     is_answered=False,
                     answer_summary=f"clarify: {decision.answer}",
                     is_flagged=False,
+                    topic_category=topic_category,
                 )
                 return
 
@@ -313,12 +320,14 @@ class UserBot:
                     is_answered=False,
                     answer_summary=f"escalate: {reason}",
                     is_flagged=True,
+                    topic_category=topic_category,
                 )
                 await self._report_unknown(
                     chat_id,
                     question,
                     reason=decision.reason or "Grounding or scope validation failed.",
                     holding_message=decision.answer,
+                    topic_category=topic_category,
                 )
                 return
 
@@ -330,9 +339,14 @@ class UserBot:
             if self.settings.approval_required:
                 # Staff-approval mode: queue draft in dashboard, notify admin
                 feedback_id = await self.database.add_feedback(
-                    chat_id, question, decision.answer
+                    chat_id, question, decision.answer, topic_category=topic_category
                 )
-                await self._track_question(chat_id, question, is_answered=False)
+                await self._track_question(
+                    chat_id,
+                    question,
+                    is_answered=False,
+                    topic_category=topic_category,
+                )
                 await self._notify_saved_messages(
                     f"📝 *Draft #{feedback_id}* waiting for approval\n\n"
                     f"💬 Chat ID: `{chat_id}`\n"
@@ -356,6 +370,7 @@ class UserBot:
                 question,
                 is_answered=True,
                 answer_summary=decision.answer,
+                topic_category=topic_category,
             )
             logger.info(
                 "AI replied to chat %s in language %s",
@@ -421,6 +436,7 @@ class UserBot:
         is_answered: bool,
         answer_summary: str | None = None,
         is_flagged: bool = False,
+        topic_category: str = "General",
     ) -> None:
         analytics_http = self._analytics_http
         analytics_url = self._analytics_ingest_url
@@ -432,6 +448,7 @@ class UserBot:
             str(chat_id).encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
+        resolved_category = (topic_category or "").strip() or classify_topic_category(question)
         try:
             result = await analytics_http.post(
                 analytics_url,
@@ -439,7 +456,7 @@ class UserBot:
                 json={
                     "student_id": student_id,
                     "question_text": question[:10_000],
-                    "topic_category": "Uncategorized",
+                    "topic_category": resolved_category[:120],
                     "ai_answer_summary": answer_summary,
                     "is_answered": is_answered,
                     "is_flagged": is_flagged,
@@ -515,12 +532,15 @@ class UserBot:
         question: str,
         reason: str | None,
         holding_message: str | None = None,
+        topic_category: str = "General",
     ) -> None:
         """
         Save an escalation, send a safe holding reply, and notify admin via Saved Messages.
         """
         # Log the escalation in the database
-        escalation_id = await self.database.create_escalation(chat_id, question)
+        escalation_id = await self.database.create_escalation(
+            chat_id, question, topic_category=topic_category
+        )
 
         holding_sent = False
         if holding_message:

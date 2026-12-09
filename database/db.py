@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS escalations (
     id BIGSERIAL PRIMARY KEY,
     chat_id BIGINT NOT NULL,
     question TEXT NOT NULL,
+    topic_category TEXT NOT NULL DEFAULT 'General',
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT NOT NULL,
     resolved_at TEXT,
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS feedback_logs (
     chat_id BIGINT NOT NULL,
     question TEXT NOT NULL,
     answer TEXT NOT NULL,
+    topic_category TEXT NOT NULL DEFAULT 'General',
     approved INTEGER NOT NULL DEFAULT 0,
     added_to_knowledge INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
@@ -189,6 +191,14 @@ class Database:
                         if statement.strip():
                             await connection.execute(statement)
                     await connection.execute(
+                        "ALTER TABLE escalations ADD COLUMN IF NOT EXISTS "
+                        "topic_category TEXT NOT NULL DEFAULT 'General'"
+                    )
+                    await connection.execute(
+                        "ALTER TABLE feedback_logs ADD COLUMN IF NOT EXISTS "
+                        "topic_category TEXT NOT NULL DEFAULT 'General'"
+                    )
+                    await connection.execute(
                         "DELETE FROM paused_chats "
                         "WHERE reason IN ('escalation', 'human_takeover')"
                     )
@@ -233,6 +243,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     chat_id INTEGER NOT NULL,
                     question TEXT NOT NULL,
+                    topic_category TEXT NOT NULL DEFAULT 'General',
                     status TEXT NOT NULL DEFAULT 'open',
                     created_at TEXT NOT NULL,
                     resolved_at TEXT,
@@ -245,6 +256,7 @@ class Database:
                     chat_id INTEGER NOT NULL,
                     question TEXT NOT NULL,
                     answer TEXT NOT NULL,
+                    topic_category TEXT NOT NULL DEFAULT 'General',
                     approved INTEGER NOT NULL DEFAULT 0,
                     added_to_knowledge INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
@@ -266,6 +278,13 @@ class Database:
                 );
                 """
             )
+            for table_name in ("escalations", "feedback_logs"):
+                columns_cursor = await db.execute(f"PRAGMA table_info({table_name})")
+                columns = {row[1] for row in await columns_cursor.fetchall()}
+                if "topic_category" not in columns:
+                    await db.execute(
+                        f"ALTER TABLE {table_name} ADD COLUMN topic_category TEXT NOT NULL DEFAULT 'General'"
+                    )
             await db.execute(
                 "DELETE FROM paused_chats "
                 "WHERE reason IN ('escalation', 'human_takeover')"
@@ -448,12 +467,18 @@ class Database:
             )
             await db.commit()
 
-    async def create_escalation(self, chat_id: int, question: str) -> int:
+    async def create_escalation(
+        self,
+        chat_id: int,
+        question: str,
+        topic_category: str = "General",
+    ) -> int:
         now = utc_now().isoformat()
+        category = (topic_category or "").strip() or "General"
         async with self._connect() as db:
             cursor = await db.execute(
-                "INSERT INTO escalations(chat_id, question, created_at) VALUES (?, ?, ?)",
-                (chat_id, question, now),
+                "INSERT INTO escalations(chat_id, question, topic_category, created_at) VALUES (?, ?, ?, ?)",
+                (chat_id, question, category, now),
             )
             escalation_id = int(cursor.lastrowid)
             await db.execute(
@@ -468,7 +493,7 @@ class Database:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 """
-                SELECT id, chat_id, question, status, created_at, resolved_at, human_reply
+                SELECT id, chat_id, question, topic_category, status, created_at, resolved_at, human_reply
                 FROM escalations WHERE status='open' ORDER BY created_at DESC
                 """
             )
@@ -497,20 +522,27 @@ class Database:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
                 """
-                SELECT id, chat_id, question, answer, approved, added_to_knowledge, created_at
+                SELECT id, chat_id, question, answer, topic_category, approved, added_to_knowledge, created_at
                 FROM feedback_logs WHERE approved=0 ORDER BY created_at DESC
                 """
             )
             return [dict(row) for row in await cursor.fetchall()]
 
-    async def add_feedback(self, chat_id: int, question: str, answer: str) -> int:
+    async def add_feedback(
+        self,
+        chat_id: int,
+        question: str,
+        answer: str,
+        topic_category: str = "General",
+    ) -> int:
+        category = (topic_category or "").strip() or "General"
         async with self._connect() as db:
             cursor = await db.execute(
                 """
-                INSERT INTO feedback_logs(chat_id, question, answer, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO feedback_logs(chat_id, question, answer, topic_category, created_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (chat_id, question, answer, utc_now().isoformat()),
+                (chat_id, question, answer, category, utc_now().isoformat()),
             )
             await db.commit()
             return int(cursor.lastrowid)

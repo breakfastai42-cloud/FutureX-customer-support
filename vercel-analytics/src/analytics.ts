@@ -142,3 +142,96 @@ export function csvCell(value: unknown): string {
   if (/^[\t\r\n ]*[=+\-@]/.test(text)) text = `'${text}`;
   return `"${text.replace(/"/g, '""')}"`;
 }
+
+export const CANONICAL_TOPIC_CATEGORIES = [
+  "Registration",
+  "Pricing",
+  "Payments",
+  "Account access",
+  "Technical support",
+  "Courses",
+  "Exams",
+  "App features",
+  "General",
+] as const;
+
+const categoryAliases: Record<string, string> = {
+  registration: "Registration",
+  register: "Registration",
+  enrollment: "Registration",
+  pricing: "Pricing",
+  price: "Pricing",
+  packages: "Pricing",
+  "pricing & packages": "Pricing",
+  payments: "Payments",
+  payment: "Payments",
+  "registration & payment": "Payments",
+  "account access": "Account access",
+  account: "Account access",
+  login: "Account access",
+  "technical support": "Technical support",
+  technical: "Technical support",
+  support: "Technical support",
+  courses: "Courses",
+  course: "Courses",
+  "courses & app features": "Courses",
+  exams: "Exams",
+  exam: "Exams",
+  "app features": "App features",
+  app: "App features",
+  general: "General",
+  greeting: "General",
+  "general / greeting": "General",
+};
+
+const categoryRules: Array<[string, RegExp]> = [
+  [
+    "Payments",
+    /\b(?:pay|paid|payment|receipt|telebirr|cbe|chapa|bank|transfer|deposit|transaction|invoice|locked|kefel|kfl)\b|ክፍያ|ደረሰኝ|ቴሌብር|ባንክ/i,
+  ],
+  [
+    "Pricing",
+    /\b(?:price|pricing|cost|costs|fee|fees|tuition|how much|discount|package|packages|plan|birr|etb|snt|sint)\b|ዋጋ|ስንት/i,
+  ],
+  [
+    "Registration",
+    /\b(?:register|registration|sign\s*up|signup|enroll|enrollment|join|create account|memezgeb)\b|ምዝገባ|መመዝገብ/i,
+  ],
+  [
+    "Account access",
+    /\b(?:login|log\s*in|sign\s*in|password|passcode|forgot|otp|username|phone number|activate|activation|verify account)\b|ፓስወርድ|መግባት|መለያ/i,
+  ],
+  [
+    "Technical support",
+    /\b(?:error|bug|crash|not working|doesn'?t work|isn'?t working|won'?t load|not loading|black screen|buffering|broken|issue|problem|install|update)\b|ችግር|አይሰራም/i,
+  ],
+  [
+    "Exams",
+    /\b(?:exam|exams|test|tests|quiz|quizzes|mock|past paper|result|results|score)\b|ፈተና|ውጤት/i,
+  ],
+  [
+    "App features",
+    /\b(?:offline|download|certificate|bookmark|dark mode|feature|features)\b/i,
+  ],
+  [
+    "Courses",
+    /\b(?:course|courses|lesson|lessons|subject|subjects|grade\s*\d+|math|physics|chemistry|biology|english|curriculum)\b|ክፍል|ትምህርት|ኮርስ/i,
+  ],
+];
+
+export function classifyTopicCategory(
+  questionText: string,
+  providedCategory?: string | null,
+): string {
+  const trimmed = typeof providedCategory === "string" ? providedCategory.trim() : "";
+  if (trimmed && trimmed.toLowerCase() !== "uncategorized") {
+    const alias = categoryAliases[trimmed.toLowerCase().replace(/\s+/g, " ")];
+    return alias ?? trimmed;
+  }
+  for (const [category, pattern] of categoryRules) {
+    if (pattern.test(questionText)) {
+      return category;
+    }
+  }
+  return "General";
+}

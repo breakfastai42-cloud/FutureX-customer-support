@@ -1,6 +1,6 @@
 import unittest
 
-from core.anti_hallucination import AntiHallucination
+from core.anti_hallucination import AntiHallucination, classify_topic_category
 
 
 class FakeRAG:
@@ -697,6 +697,39 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(responder._looks_like_gibberish("registration"))
         self.assertFalse(responder._looks_like_gibberish("strength"))
         self.assertFalse(responder._looks_like_gibberish("eshi mn ladrg ahun"))
+
+    async def test_follow_up_uses_user_history_for_retrieval_and_prompt(self) -> None:
+        rag = FakeRAG(
+            [{"id": "pricing:0", "title": "Pricing", "text": "Grade 11 costs 1500 ETB.", "similarity": 0.9}]
+        )
+        llm = FakeLLM({
+            "action": "answer",
+            "answer": "Grade 11 costs 1500 ETB.",
+            "sources": ["pricing:0"],
+            "language": "en",
+            "topic_category": "Pricing",
+        })
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+        history = [
+            {"direction": "incoming", "message": "I want Grade 11 courses"},
+            {"direction": "outgoing", "message": "We offer Grade 11 subjects."},
+        ]
+
+        decision = await responder.answer("how much is it?", conversation_history=history)
+
+        self.assertFalse(decision.escalate)
+        self.assertEqual(decision.topic_category, "Pricing")
+        self.assertTrue(any("I want Grade 11 courses how much is it?" in q for q in rag.retrieval_queries))
+        self.assertIn("THIS USER'S CONVERSATION HISTORY", llm.user_prompts[0])
+        self.assertIn("I want Grade 11 courses", llm.user_prompts[0])
+
+    async def test_classifies_questions_without_uncategorized(self) -> None:
+        self.assertEqual(classify_topic_category("How much is Grade 11?"), "Pricing")
+        self.assertEqual(classify_topic_category("How do I register?"), "Registration")
+        self.assertEqual(classify_topic_category("Video won't load, error"), "Technical support")
+        self.assertEqual(classify_topic_category("Do you have Grade 10 biology?"), "Courses")
+        self.assertEqual(classify_topic_category("I paid with Telebirr"), "Payments")
+        self.assertEqual(classify_topic_category("Hello"), "General")
 
 
 if __name__ == "__main__":

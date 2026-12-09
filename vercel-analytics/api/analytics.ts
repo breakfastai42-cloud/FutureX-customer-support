@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { authorize, methodNotAllowed } from "../src/server/auth.js";
 import { databaseErrorMessage, errorStatus, getSql } from "../src/server/db.js";
 import { resolveDateRange } from "../src/analytics.js";
+import { backfillUncategorizedQuestions } from "../src/server/backfill-categories.js";
 
 export default async function handler(request: VercelRequest, response: VercelResponse) {
   response.setHeader("Cache-Control", "no-store");
@@ -21,6 +22,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
     const weekStart = new Date(todayStart);
     weekStart.setUTCDate(weekStart.getUTCDate() - 6);
     const sql = getSql();
+    await backfillUncategorizedQuestions(sql);
 
     const [activity, currentTotals, previousTotals, todayTotals, leaderboard, topics, heatmap, openQuestions] = await Promise.all([
       sql`

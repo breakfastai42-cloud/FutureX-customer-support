@@ -41,7 +41,12 @@ def create_processing_bot(database: Database, decision: SimpleNamespace) -> User
 
 
 class FakeDatabase:
-    async def create_escalation(self, chat_id: int, question: str) -> int:
+    async def create_escalation(
+        self,
+        chat_id: int,
+        question: str,
+        topic_category: str = "General",
+    ) -> int:
         return 7
 
 
@@ -543,6 +548,35 @@ class UserBotEscalationTests(unittest.IsolatedAsyncioTestCase):
                 "outgoing",
                 "Verified human answer",
             )
+            await database.close()
+
+    async def test_per_user_conversation_history_is_isolated_by_chat_id(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database = Database(Path(temp_dir) / "test.sqlite3")
+            await database.initialize()
+            await database.log_message(111, "incoming", "I want Grade 11")
+            await database.log_message(111, "outgoing", "Sure, Grade 11 is available.")
+            await database.log_message(222, "incoming", "Secret chat from another user")
+            current_id = await database.record_incoming_message(111, 9001, "how much is it?")
+
+            decision = SimpleNamespace(
+                answer="Grade 11 costs 1500 ETB.",
+                escalate=False,
+                language="en",
+                outcome="answer",
+                reason="grounded_citations",
+                topic_category="Pricing",
+            )
+            bot = create_processing_bot(database, decision)
+
+            await bot.process_message(111, "how much is it?", history_before_id=current_id)
+
+            bot.responder.answer.assert_awaited_once()
+            passed_history = bot.responder.answer.await_args.kwargs["conversation_history"]
+            messages = [item["message"] for item in passed_history]
+            self.assertEqual(messages, ["I want Grade 11", "Sure, Grade 11 is available."])
+            self.assertNotIn("Secret chat from another user", messages)
+            self.assertEqual(bot._track_question.await_args.kwargs["topic_category"], "Pricing")
             await database.close()
 
 

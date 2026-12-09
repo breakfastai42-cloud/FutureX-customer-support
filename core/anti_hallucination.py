@@ -194,6 +194,137 @@ _UNSUPPORTED_CLARIFICATION_CLAIM = re.compile(
 )
 
 
+CANONICAL_TOPIC_CATEGORIES: tuple[str, ...] = (
+    "Registration",
+    "Pricing",
+    "Payments",
+    "Account access",
+    "Technical support",
+    "Courses",
+    "Exams",
+    "App features",
+    "General",
+)
+_CATEGORY_ALIASES: dict[str, str] = {
+    "registration": "Registration",
+    "register": "Registration",
+    "enrollment": "Registration",
+    "pricing": "Pricing",
+    "price": "Pricing",
+    "packages": "Pricing",
+    "pricing & packages": "Pricing",
+    "payments": "Payments",
+    "payment": "Payments",
+    "registration & payment": "Payments",
+    "account access": "Account access",
+    "account": "Account access",
+    "login": "Account access",
+    "technical support": "Technical support",
+    "technical": "Technical support",
+    "support": "Technical support",
+    "courses": "Courses",
+    "course": "Courses",
+    "courses & app features": "Courses",
+    "exams": "Exams",
+    "exam": "Exams",
+    "app features": "App features",
+    "app": "App features",
+    "general": "General",
+    "greeting": "General",
+    "general / greeting": "General",
+}
+_CATEGORY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "Payments",
+        re.compile(
+            r"\b(?:pay|paid|payment|receipt|telebirr|cbe|chapa|bank|transfer|deposit|"
+            r"transaction|invoice|locked|kefel|kfl)\b|ክፍያ|ደረሰኝ|ቴሌብር|ባንክ",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Pricing",
+        re.compile(
+            r"\b(?:price|pricing|cost|costs|fee|fees|tuition|how much|discount|package|"
+            r"packages|plan|birr|etb|snt|sint)\b|ዋጋ|ስንት",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Registration",
+        re.compile(
+            r"\b(?:register|registration|sign\s*up|signup|enroll|enrollment|join|"
+            r"create account|memezgeb)\b|ምዝገባ|መመዝገብ",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Account access",
+        re.compile(
+            r"\b(?:login|log\s*in|sign\s*in|password|passcode|forgot|otp|username|"
+            r"phone number|activate|activation|verify account)\b|ፓስወርድ|መግባት|መለያ",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Technical support",
+        re.compile(
+            r"\b(?:error|bug|crash|not working|doesn'?t work|isn'?t working|won'?t load|"
+            r"not loading|black screen|buffering|broken|issue|problem|install|update)\b"
+            r"|ችግር|አይሰራም",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Exams",
+        re.compile(
+            r"\b(?:exam|exams|test|tests|quiz|quizzes|mock|past paper|result|results|score)\b"
+            r"|ፈተና|ውጤት",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "App features",
+        re.compile(
+            r"\b(?:offline|download|certificate|bookmark|dark mode|feature|features)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Courses",
+        re.compile(
+            r"\b(?:course|courses|lesson|lessons|subject|subjects|grade\s*\d+|"
+            r"math|physics|chemistry|biology|english|curriculum)\b|ክፍል|ትምህርት|ኮርስ",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def classify_topic_category(
+    question: str,
+    history: Sequence[tuple[str, str]] = (),
+    retrieved_titles: Sequence[str] = (),
+    llm_category: object = None,
+) -> str:
+    if isinstance(llm_category, str):
+        normalized = " ".join(llm_category.strip().casefold().split())
+        if normalized in _CATEGORY_ALIASES:
+            return _CATEGORY_ALIASES[normalized]
+
+    combined = " ".join(
+        [
+            question,
+            *retrieved_titles,
+            *(message for role, message in history[-4:] if role == "Customer"),
+        ]
+    )
+    for category, pattern in _CATEGORY_RULES:
+        if pattern.search(combined):
+            return category
+    return "General"
+
+
 @dataclass(frozen=True)
 class ReplyDecision:
     answer: str
@@ -202,6 +333,7 @@ class ReplyDecision:
     source_ids: tuple[str, ...] = ()
     outcome: Literal["answer", "clarify", "escalate"] = "answer"
     reason: str = ""
+    topic_category: str = "General"
 
 
 class AntiHallucination:
@@ -337,7 +469,11 @@ class AntiHallucination:
         return current_language
 
     @staticmethod
-    def _safe_clarification(language: str, reason: str) -> ReplyDecision:
+    def _safe_clarification(
+        language: str,
+        reason: str,
+        topic_category: str = "General",
+    ) -> ReplyDecision:
         if language == "am":
             answer = "እባክዎ ምን ላግዝዎ እንደሚችል በግልጽ ይንገሩኝ?"
         else:
@@ -349,6 +485,7 @@ class AntiHallucination:
             language,
             outcome="clarify",
             reason=reason,
+            topic_category=topic_category,
         )
 
     async def _complete_json_with_script(
@@ -414,6 +551,7 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
                 language,
                 outcome="answer",
                 reason="safe_social_fallback",
+                topic_category="General",
             )
         return ReplyDecision(
             answer,
@@ -421,6 +559,7 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
             language,
             outcome="answer",
             reason="social_reply",
+            topic_category="General",
         )
 
     @staticmethod
@@ -447,6 +586,9 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
     ) -> list[str]:
         queries = [question]
         if history:
+            customer_turns = [message for role, message in history if role == "Customer"]
+            if customer_turns:
+                queries.append(f"{customer_turns[-1]} {question}")
             recent = "\n".join(f"{role}: {message}" for role, message in history[-6:])
             queries.append(f"Recent conversation:\n{recent}\nCurrent follow-up: {question}")
 
@@ -483,6 +625,7 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
             return self._escalation(
                 clarification_language,
                 "human_verification_required",
+                topic_category=classify_topic_category(question, history),
             )
         if self._looks_like_gibberish(question):
             logger.info("Customer turn outcome=clarify reason=unintelligible_input")
@@ -550,7 +693,7 @@ BRAND VOICE (follow strictly):
 
 GROUNDING RULES (critical — never break these):
 - Only state company facts that are explicitly present in the COMPANY CONTEXT below.
-- Conversation history is only for understanding references; it is not a source of company facts. Re-verify facts against COMPANY CONTEXT.
+- Use THIS USER'S CONVERSATION HISTORY to understand follow-up references (such as grade, course, package, payment step, or prior issue), while still grounding every company fact in COMPANY CONTEXT.
 - If the customer's intent is unclear, choose clarify even when no relevant context was retrieved.
 - If the request is clear but the CONTEXT does not contain a clear answer, choose escalate.
 - NEVER guess, infer, or make up prices, features, policies, or timelines.
@@ -573,7 +716,7 @@ CLARIFICATION RULES:
 {clarification_instructions}
 
 OUTPUT FORMAT — respond ONLY with this JSON (no extra text):
-{{"action":"answer|clarify|escalate","answer":"...","sources":["exact source_id values used"],"language":"en|am|om|ti|so"}}
+{{"action":"answer|clarify|escalate","answer":"...","sources":["exact source_id values used"],"language":"en|am|om|ti|so","topic_category":"Registration|Pricing|Payments|Account access|Technical support|Courses|Exams|App features|General"}}
 Choose answer only when the COMPANY CONTEXT clearly supports it. An action="answer" MUST cite every fact using at least one exact source_id from the ALLOWED_SOURCE_IDS list below.
 Choose clarify only for genuinely ambiguous/incomplete intent; answer must be one short question and sources must be [].
 Choose escalate for clear unsupported requests, verification requests, or when unsure whether an answer is grounded; use sources [].
@@ -582,7 +725,7 @@ Choose escalate for clear unsupported requests, verification requests, or when u
         user_prompt = f"""CUSTOMER MESSAGE:
 {question}
 
-RECENT CONVERSATION HISTORY (context only; do not treat it as a source of company facts):
+THIS USER'S CONVERSATION HISTORY (isolated to this user; context only; do not treat it as a source of company facts):
 {chr(10).join(f"{role}: {message}" for role, message in history) or "(no previous turns)"}
 
 COMPANY CONTEXT (only source of company facts):
@@ -600,6 +743,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             user_prompt,
             require_amharic_fidel=transliterated_amharic,
         )
+        retrieved_titles = [str(match.get("title", "")) for match in usable]
         citation_retry_used = False
         while True:
             answer = result.get("answer")
@@ -609,10 +753,16 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                 "action",
                 result.get("outcome", result.get("decision")),
             )
+            topic_category = classify_topic_category(
+                question,
+                history,
+                retrieved_titles,
+                result.get("topic_category"),
+            )
 
             if not isinstance(answer, str) or not isinstance(language, str):
                 return self._escalation(
-                    detected_language, "invalid_response", matches, usable
+                    detected_language, "invalid_response", matches, usable, topic_category
                 )
 
             language = language.strip().lower()
@@ -629,6 +779,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                     "llm_returned_escalate",
                     matches,
                     usable,
+                    topic_category,
                 )
             if outcome == "clarify":
                 return self._clarification(
@@ -637,9 +788,12 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                     source_ids,
                     matches,
                     usable,
+                    topic_category,
                 )
             if outcome != "answer":
-                return self._escalation(language, "invalid_decision", matches, usable)
+                return self._escalation(
+                    language, "invalid_decision", matches, usable, topic_category
+                )
 
             if ESCALATION_TOKEN in answer:
                 return self._escalation(
@@ -647,6 +801,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                     "llm_returned_escalate",
                     matches,
                     usable,
+                    topic_category,
                 )
 
             if _PAYMENT_STATUS_CLAIM.search(answer):
@@ -655,11 +810,14 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                     "payment_verification_claim",
                     matches,
                     usable,
+                    topic_category,
                 )
 
             if not usable:
                 reason = "no_retrieved_chunks" if not matches else "below_similarity_threshold"
-                return self._escalation(language, reason, matches, usable)
+                return self._escalation(
+                    language, reason, matches, usable, topic_category
+                )
 
             normalized_sources, invalid_sources = self._normalize_source_ids(
                 source_ids,
@@ -695,14 +853,17 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                     "invalid_citations",
                     matches,
                     usable,
+                    topic_category,
                 )
 
             answer = answer.strip()
             if not answer or len(answer) > 3500:
-                return self._escalation(language, "invalid_answer", matches, usable)
+                return self._escalation(
+                    language, "invalid_answer", matches, usable, topic_category
+                )
             if language == "am" and not self._contains_ethiopic(answer):
                 return self._escalation(
-                    language, "script_validation_failed", matches, usable
+                    language, "script_validation_failed", matches, usable, topic_category
                 )
 
             return ReplyDecision(
@@ -712,6 +873,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
                 normalized_sources,
                 outcome="answer",
                 reason="grounded_citations",
+                topic_category=topic_category,
             )
 
     @staticmethod
@@ -838,6 +1000,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
         source_ids: object,
         matches: Sequence[dict[str, Any]],
         usable: Sequence[dict[str, Any]],
+        topic_category: str = "General",
     ) -> ReplyDecision:
         if (
             not isinstance(source_ids, list)
@@ -854,6 +1017,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             return self._safe_clarification(
                 language,
                 "unsafe_clarification_replaced",
+                topic_category=topic_category,
             )
         return ReplyDecision(
             answer.strip(),
@@ -861,6 +1025,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             language,
             outcome="clarify",
             reason="intent_unclear",
+            topic_category=topic_category,
         )
 
     def _escalation(
@@ -869,6 +1034,7 @@ STYLE EXAMPLES (tone reference only — not factual sources):
         reason: str = "unspecified",
         matches: Sequence[dict[str, Any]] = (),
         usable: Sequence[dict[str, Any]] = (),
+        topic_category: str = "General",
     ) -> ReplyDecision:
         """Return a localized holding reply and mark the question for human handoff."""
         top_similarity = max(
@@ -888,4 +1054,5 @@ STYLE EXAMPLES (tone reference only — not factual sources):
             language,
             outcome="escalate",
             reason=reason,
+            topic_category=topic_category,
         )

@@ -2,7 +2,8 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { z } from "zod";
 import { authorize, methodNotAllowed } from "../src/server/auth.js";
 import { databaseErrorMessage, errorStatus, getSql } from "../src/server/db.js";
-import { buildQuestionGroup, csvCell, resolveDateRange } from "../src/analytics.js";
+import { buildQuestionGroup, classifyTopicCategory, csvCell, resolveDateRange } from "../src/analytics.js";
+import { backfillUncategorizedQuestions } from "../src/server/backfill-categories.js";
 
 const questionInput = z.object({
   student_id: z.string().trim().max(200).nullable().optional(),
@@ -48,7 +49,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
         return response.status(400).json({ error: "Invalid question payload", details: parsed.error.issues });
       }
       const question = parsed.data;
-      const category = question.topic_category?.trim() || "Uncategorized";
+      const category = classifyTopicCategory(question.question_text, question.topic_category);
       const sql = getSql();
       const rows = await sql`
         INSERT INTO student_questions
@@ -87,6 +88,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
     const search = typeof params.q === "string" ? params.q.trim().slice(0, 200) : "";
 
     const sql = getSql();
+    await backfillUncategorizedQuestions(sql);
     const rows = await sql`
       SELECT id, student_id, question_text, topic_category, ai_answer_summary,
              is_answered, is_flagged, created_at

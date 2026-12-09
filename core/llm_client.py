@@ -23,6 +23,20 @@ _GOOGLE_JSON_RESPONSE_SCHEMA = {
         "answer": {"type": "STRING"},
         "sources": {"type": "ARRAY", "items": {"type": "STRING"}},
         "language": {"type": "STRING", "enum": ["en", "am", "om", "ti", "so"]},
+        "topic_category": {
+            "type": "STRING",
+            "enum": [
+                "Registration",
+                "Pricing",
+                "Payments",
+                "Account access",
+                "Technical support",
+                "Courses",
+                "Exams",
+                "App features",
+                "General",
+            ],
+        },
     },
     "required": ["answer"],
 }

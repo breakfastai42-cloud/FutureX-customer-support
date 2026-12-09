@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildQuestionGroup,
+  classifyTopicCategory,
   csvCell,
   normalizeQuestion,
   resolveDateRange,
@@ -42,4 +43,17 @@ test("calculates Monday as the start of an ISO week", () => {
 test("escapes quotes and neutralizes spreadsheet formulas in CSV cells", () => {
   assert.equal(csvCell('Question "with quotes"'), '"Question ""with quotes"""');
   assert.equal(csvCell("=HYPERLINK(\"https://example.test\")"), '"\'=HYPERLINK(""https://example.test"")"');
+});
+
+test("classifies questions instead of defaulting to Uncategorized", () => {
+  assert.equal(classifyTopicCategory("How much is Grade 11?"), "Pricing");
+  assert.equal(classifyTopicCategory("How do I register for Grade 9?"), "Registration");
+  assert.equal(classifyTopicCategory("I paid via Telebirr but my course is locked"), "Payments");
+  assert.equal(classifyTopicCategory("The video lesson is not loading"), "Technical support");
+  assert.equal(classifyTopicCategory("Do you have Grade 10 biology lessons?"), "Courses");
+  assert.equal(classifyTopicCategory("Where can I see my exam results?"), "Exams");
+  assert.equal(classifyTopicCategory("I forgot my password"), "Account access");
+  assert.equal(classifyTopicCategory("Can I download lessons offline?"), "App features");
+  assert.equal(classifyTopicCategory("Hello there", "Uncategorized"), "General");
+  assert.equal(classifyTopicCategory("Anything", "Pricing"), "Pricing");
 });
