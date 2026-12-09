@@ -1,9 +1,64 @@
+import sys
 import tempfile
+import types
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from database.db import Database, utc_now
+
+
+class FakePostgresTransaction:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        return None
+
+
+class FakePostgresConnection:
+    def __init__(self) -> None:
+        self.executed: list[str] = []
+        self.fetches: list[str] = []
+        self.next_id = 1
+
+    async def execute(self, query: str, *args: object) -> str:
+        self.executed.append(query)
+        if query.startswith("INSERT OR IGNORE"):
+            return "INSERT 0 1"
+        return "UPDATE 0"
+
+    async def fetchrow(self, query: str, *args: object) -> dict[str, int]:
+        self.executed.append(query)
+        row = {"id": self.next_id}
+        self.next_id += 1
+        return row
+
+    async def fetch(self, query: str, *args: object) -> list[dict[str, str]]:
+        self.fetches.append(query)
+        return [{"direction": "incoming", "message": "Eshi mn ladrg ahun"}]
+
+    def transaction(self) -> FakePostgresTransaction:
+        return FakePostgresTransaction()
+
+
+class FakePostgresPool:
+    def __init__(self) -> None:
+        self.connection = FakePostgresConnection()
+        self.closed = False
+
+    def acquire(self) -> "FakePostgresPool":
+        return self
+
+    async def __aenter__(self) -> FakePostgresConnection:
+        return self.connection
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        return None
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 class DatabaseTests(unittest.IsolatedAsyncioTestCase):
@@ -96,6 +151,36 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
                 ("outgoing", "Send the receipt to support."),
             ],
         )
+
+    async def test_postgres_url_initializes_schema_and_uses_persistent_connection(self) -> None:
+        pool = FakePostgresPool()
+
+        async def create_pool(**kwargs: object) -> FakePostgresPool:
+            self.assertEqual(
+                kwargs["dsn"],
+                "postgresql://user:secret@db.example/test?sslmode=require",
+            )
+            return pool
+
+        fake_asyncpg = types.ModuleType("asyncpg")
+        fake_asyncpg.create_pool = create_pool  # type: ignore[attr-defined]
+        with patch.dict(sys.modules, {"asyncpg": fake_asyncpg}):
+            database = Database(
+                Path("unused.sqlite3"),
+                "postgres://user:secret@db.example/test?sslmode=require&channel_binding=require",
+            )
+            await database.initialize()
+            message_id = await database.log_message(321, "incoming", "Eshi mn ladrg ahun")
+            history = await database.get_recent_messages(321)
+            await database.close()
+
+        self.assertEqual(message_id, 1)
+        self.assertEqual(history[0]["message"], "Eshi mn ladrg ahun")
+        self.assertTrue(pool.closed)
+        self.assertTrue(
+            any("CREATE TABLE IF NOT EXISTS conversations" in sql for sql in pool.connection.executed)
+        )
+        self.assertIn("$1", pool.connection.fetches[0])
 
 
 if __name__ == "__main__":

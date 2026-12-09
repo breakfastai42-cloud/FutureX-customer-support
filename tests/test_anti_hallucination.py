@@ -83,9 +83,31 @@ class AntiHallucinationTests(unittest.IsolatedAsyncioTestCase):
         llm = FakeLLM({"answer": "Some answer.", "sources": ["faq:0"], "language": "en"})
         responder = AntiHallucination(llm, rag, {"fallback_messages": {"en": "Checking."}}, 0.35, 5)
 
-        decision = await responder.answer("What are your hours?")
+        with self.assertLogs("core.anti_hallucination", level="WARNING") as captured:
+            decision = await responder.answer("What are your hours?")
 
         self.assertTrue(decision.escalate)
+        log_output = "\n".join(captured.output)
+        self.assertIn("reason=below_similarity_threshold", log_output)
+        self.assertIn("retrieved_chunks=1", log_output)
+        self.assertIn("usable_chunks=0", log_output)
+        self.assertIn("top_similarity=0.100", log_output)
+
+    async def test_logs_escalation_when_model_requests_handoff_without_customer_text(self) -> None:
+        rag = FakeRAG(
+            [{"id": "faq:0", "title": "Registration", "text": "Verified steps.", "similarity": 0.8}]
+        )
+        llm = FakeLLM({"answer": "[ESCALATE]", "sources": [], "language": "en"})
+        responder = AntiHallucination(llm, rag, {}, 0.35, 5)
+
+        with self.assertLogs("core.anti_hallucination", level="WARNING") as captured:
+            decision = await responder.answer("Contains customer PII that must not be logged")
+
+        self.assertTrue(decision.escalate)
+        log_output = "\n".join(captured.output)
+        self.assertIn("reason=llm_returned_escalate", log_output)
+        self.assertIn("top_similarity=0.800", log_output)
+        self.assertNotIn("customer PII", log_output)
 
     async def test_escalation_returns_configured_language_fallback(self) -> None:
         rag = FakeRAG(

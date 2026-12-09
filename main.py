@@ -78,8 +78,13 @@ async def run() -> None:
     logger.info("LLM provider: %s | Approval mode: %s", settings.llm_provider, settings.approval_required)
 
     # ── Initialise components ──────────────────────────────────────────────
-    database = Database(settings.database_path)
+    database_url = settings.database_url.get_secret_value().strip() or None
+    database = Database(settings.database_path, database_url)
     await database.initialize()
+    logger.info(
+        "Relational database backend: %s",
+        "PostgreSQL" if database_url else "SQLite",
+    )
 
     llm = LLMClient(settings)
     rag = RAGEngine(settings.chroma_path, llm)
@@ -153,6 +158,7 @@ async def run() -> None:
         await userbot.close()
         await client.disconnect()
         await llm.close()
+        await database.close()
         logger.info("Bot shut down cleanly.")
 
 

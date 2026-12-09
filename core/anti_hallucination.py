@@ -7,11 +7,14 @@ Decision outcomes:
 """
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from core.llm_client import LLMClient
@@ -242,10 +245,10 @@ Return only a JSON object in this format: {{"answer":"...","language":"{language
         )
         answer = result.get("answer")
         if not isinstance(answer, str):
-            return self._escalation(language)
+            return self._escalation(language, "invalid_social_response")
         answer = answer.strip()
         if not answer or len(answer) > 500 or ESCALATION_TOKEN in answer:
-            return self._escalation(language)
+            return self._escalation(language, "social_response_rejected")
         if language == "am" and not self._contains_ethiopic(answer):
             return ReplyDecision(self._social_fallback(question), False, language)
         return ReplyDecision(answer, False, language)
@@ -382,7 +385,9 @@ STYLE EXAMPLES (tone reference only — not factual sources):
         source_ids = result.get("sources", [])
 
         if not isinstance(answer, str) or not isinstance(language, str):
-            return self._escalation(detected_language)
+            return self._escalation(
+                detected_language, "invalid_response", matches, usable
+            )
 
         language = language.strip().lower()
         if transliterated_amharic:
@@ -392,31 +397,61 @@ STYLE EXAMPLES (tone reference only — not factual sources):
 
         # Escalate if the token appears anywhere in the answer
         if ESCALATION_TOKEN in answer:
-            return self._escalation(language)
+            return self._escalation(
+                language,
+                "llm_returned_escalate",
+                matches,
+                usable,
+            )
 
         if _PAYMENT_STATUS_CLAIM.search(answer):
-            return self._escalation(language)
+            return self._escalation(
+                language,
+                "payment_verification_claim",
+                matches,
+                usable,
+            )
 
         # Escalate if no usable context was found (no grounding possible)
         if not usable:
-            return self._escalation(language)
+            reason = "no_retrieved_chunks" if not matches else "below_similarity_threshold"
+            return self._escalation(language, reason, matches, usable)
 
         # Validate that cited sources actually exist in the retrieved context
         if not isinstance(source_ids, list) or not source_ids:
-            return self._escalation(language)
+            return self._escalation(language, "invalid_citations", matches, usable)
 
         allowed_ids = {m["id"] for m in usable}
         if any(not isinstance(s, str) or s not in allowed_ids for s in source_ids):
-            return self._escalation(language)
+            return self._escalation(language, "invalid_citations", matches, usable)
 
         answer = answer.strip()
         if not answer or len(answer) > 3500:
-            return self._escalation(language)
+            return self._escalation(language, "invalid_answer", matches, usable)
         if language == "am" and not self._contains_ethiopic(answer):
-            return self._escalation(language)
+            return self._escalation(
+                language, "script_validation_failed", matches, usable
+            )
 
         return ReplyDecision(answer, False, language, tuple(source_ids))
 
-    def _escalation(self, language: str) -> ReplyDecision:
+    def _escalation(
+        self,
+        language: str,
+        reason: str = "unspecified",
+        matches: Sequence[dict[str, Any]] = (),
+        usable: Sequence[dict[str, Any]] = (),
+    ) -> ReplyDecision:
         """Return a localized holding reply and mark the question for human handoff."""
+        top_similarity = max(
+            (float(match["similarity"]) for match in matches),
+            default=None,
+        )
+        logger.warning(
+            "Escalating answer: reason=%s retrieved_chunks=%d usable_chunks=%d top_similarity=%s",
+            reason,
+            len(matches),
+            len(usable),
+            f"{top_similarity:.3f}" if top_similarity is not None else "none",
+        )
         return ReplyDecision(self.fallback(language), True, language)

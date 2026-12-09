@@ -1,8 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from pydantic import SecretStr
-
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -50,6 +48,7 @@ class Settings(BaseSettings):
     llm_fallback_budget_seconds: float = Field(default=75.0, ge=10, le=120)
 
     # ── Local persistence ────────────────────────────────────────────────────
+    database_url: SecretStr = SecretStr("")
     database_path: Path = Path("data/customer_service.sqlite3")
     chroma_path: Path = Path("data/chroma")
 

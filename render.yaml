@@ -42,6 +42,8 @@ services:
         sync: false
       - key: ANALYTICS_INGEST_TOKEN
         sync: false
+      - key: DATABASE_URL
+        sync: false
 
       # ── Sensible defaults (edit in Render dashboard if needed) ────────────
       - key: LLM_PROVIDER

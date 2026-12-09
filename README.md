@@ -55,6 +55,12 @@ The service provides a public status page at `/status` and a lightweight JSON he
 
 Health checks can help reveal availability, but Render may still spin down a free service or change how monitor traffic is treated. For guaranteed always-on operation, use a Render plan that includes it. The checked-in `render.yaml` currently specifies the `starter` plan, so confirm the deployed service's plan in the Render dashboard.
 
+## Production persistence
+
+Set `DATABASE_URL` in Render to a PostgreSQL/Neon connection URL to persist conversations, incoming-message deduplication receipts, paused chats, escalations, and feedback across deploys. The bot uses SQLite at `DATABASE_PATH` when `DATABASE_URL` is empty. Configure the URL as a Render secret; existing SQLite data is not automatically copied to Postgres.
+
+The relational database does not store ChromaDB or file-based Telegram sessions. Those stay under `data/`, which is mounted to the persistent Render disk in `render.yaml`. The `knowledge_base_ready/` text/Markdown files are synced into Chroma on startup, but staff-added knowledge and style examples still depend on that disk. Back up the disk data if those records must survive disk loss.
+
 ## Architecture
 
 - `telegram_client/userbot.py`: private-message handling, persisted event deduplication, per-chat serialized processing, takeover checks, draft/auto-reply flow, and optional staff notifications.
@@ -63,11 +69,11 @@ Health checks can help reveal availability, but Render may still spin down a fre
 - `core/rag_engine.py`: persistent `company_knowledge` and `chat_style_examples` Chroma collections. Knowledge is chunked and embedded; style examples are never treated as factual evidence.
 - On startup, `.txt` and `.md` files in `knowledge_base_ready/` are idempotently synced into the knowledge collection, including updates when a source file changes.
 - `core/anti_hallucination.py`: contextual retrieval for follow-ups, strict company-context-only answers, retrieval similarity gate, citation validation, language selection, and localized escalation response.
-- `database/db.py`: SQLite conversation log, paused-chat state, escalations, and learning feedback.
+- `database/db.py`: SQLite/Postgres conversation log, incoming-message deduplication, paused-chat state, escalations, and learning feedback.
 - `admin_panel/`: authenticated dashboard and API for knowledge editing/uploads, escalations, draft approvals, and AI resume controls.
 - `core/learning_pipeline.py`: approved-answer ingestion and JSONL export.
 
-SQLite and Chroma data are created under `data/` by default. Back them up together and restrict filesystem access.
+SQLite and Chroma data are created under `data/` by default. Back them up and restrict filesystem access.
 
 ## Student analytics dashboard (Vercel + Neon)
 
