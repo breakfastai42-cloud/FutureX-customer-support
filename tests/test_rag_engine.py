@@ -18,35 +18,48 @@ class RAGEngineTests(unittest.IsolatedAsyncioTestCase):
             database = Database(root / "state.sqlite3")
             await database.initialize()
             llm = FakeLLM()
+            legacy_rag = None
+            restarted_rag = None
+            try:
+                legacy_rag = RAGEngine(root / "legacy-chroma", llm)
+                await legacy_rag.add_knowledge(
+                    "Uploaded FAQ",
+                    "The verified registration process starts in the student portal.",
+                    source_id="uploaded-faq",
+                )
+                await legacy_rag.add_style_example(
+                    "Can you help me register?",
+                    "Of course, I can guide you through the verified steps.",
+                )
+                legacy_rag.database = database
 
-            legacy_rag = RAGEngine(root / "legacy-chroma", llm)
-            await legacy_rag.add_knowledge(
-                "Uploaded FAQ",
-                "The verified registration process starts in the student portal.",
-                source_id="uploaded-faq",
-            )
-            await legacy_rag.add_style_example(
-                "Can you help me register?",
-                "Of course, I can guide you through the verified steps.",
-            )
-            legacy_rag.database = database
+                migrated = await legacy_rag.sync_persistent_data()
+                self.assertEqual(migrated["migrated_local_data"], 2)
 
-            migrated = await legacy_rag.sync_persistent_data()
-            self.assertEqual(migrated["migrated_local_data"], 2)
+                restarted_rag = RAGEngine(
+                    root / "fresh-chroma",
+                    llm,
+                    database=database,
+                )
+                restored = await restarted_rag.sync_persistent_data()
 
-            restarted_rag = RAGEngine(root / "fresh-chroma", llm, database=database)
-            restored = await restarted_rag.sync_persistent_data()
+                self.assertEqual(restored["knowledge_sources"], 1)
+                self.assertEqual(restored["style_examples"], 1)
+                entries = await restarted_rag.list_knowledge()
+                self.assertEqual(entries[0]["id"], "uploaded-faq")
+                self.assertIn("student portal", entries[0]["content"])
+                self.assertTrue(
+                    await restarted_rag.retrieve_style("help me register")
+                )
 
-            self.assertEqual(restored["knowledge_sources"], 1)
-            self.assertEqual(restored["style_examples"], 1)
-            entries = await restarted_rag.list_knowledge()
-            self.assertEqual(entries[0]["id"], "uploaded-faq")
-            self.assertIn("student portal", entries[0]["content"])
-            self.assertTrue(await restarted_rag.retrieve_style("help me register"))
-
-            await restarted_rag.delete_knowledge("uploaded-faq")
-            self.assertEqual(await database.list_knowledge_sources(), [])
-            await database.close()
+                await restarted_rag.delete_knowledge("uploaded-faq")
+                self.assertEqual(await database.list_knowledge_sources(), [])
+            finally:
+                if restarted_rag is not None:
+                    restarted_rag.client.close()
+                if legacy_rag is not None:
+                    legacy_rag.client.close()
+                await database.close()
 
     async def test_sync_knowledge_directory_is_idempotent_and_updates_changed_files(self) -> None:
         rag = RAGEngine(None, FakeLLM())
